@@ -42,6 +42,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FabPosition
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -97,6 +98,7 @@ fun PackEditorScreen(
         snackbarHostState = snackbarHostState,
         onCompleted = { viewModel.refresh(showLoading = false) },
     )
+    val errors = remember(state.validation) { state.validation?.allErrorMessages().orEmpty() }
 
     LaunchedEffect(state.message) {
         val msg = state.message ?: return@LaunchedEffect
@@ -137,7 +139,7 @@ fun PackEditorScreen(
             title = { Text("Eliminar sticker") },
             text = {
                 Text(
-                    "¿Quieres quitar el sticker «$displayTitle» del pack? " +
+                    "¿Quieres quitar el sticker \"$displayTitle\" del pack? " +
                         "El archivo local también se borrará.",
                 )
             },
@@ -165,6 +167,22 @@ fun PackEditorScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        floatingActionButtonPosition = FabPosition.Center,
+        floatingActionButton = {
+            val pack = state.pack
+            if (!state.isLoading && !state.packNotFound && pack != null) {
+                AddToWhatsAppButton(
+                    enabled = errors.isEmpty(),
+                    onClick = { triggerAddToWhatsApp(pack) },
+                    elevation = ButtonDefaults.buttonElevation(
+                        defaultElevation = 4.dp,
+                        pressedElevation = 6.dp,
+                        disabledElevation = 2.dp,
+                    ),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -215,8 +233,6 @@ fun PackEditorScreen(
             }
             else -> {
                 val pack = state.pack!!
-                val errors = remember(state.validation) { state.validation?.allErrorMessages().orEmpty() }
-                val isValid = errors.isEmpty()
 
                 if (state.isGridView) {
                     LazyVerticalGrid(
@@ -225,7 +241,7 @@ fun PackEditorScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -276,13 +292,6 @@ fun PackEditorScreen(
                                 )
                             }
                         }
-
-                        item(key = "whatsapp_footer", span = { GridItemSpan(maxLineSpan) }) {
-                            WhatsAppFooterButton(
-                                isValid = isValid,
-                                onClick = { triggerAddToWhatsApp(pack) },
-                            )
-                        }
                     }
                 } else {
                     LazyColumn(
@@ -290,7 +299,7 @@ fun PackEditorScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (errors.isNotEmpty()) {
@@ -352,13 +361,6 @@ fun PackEditorScreen(
                                 )
                             }
                         }
-
-                        item(key = "whatsapp_footer") {
-                            WhatsAppFooterButton(
-                                isValid = isValid,
-                                onClick = { triggerAddToWhatsApp(pack) },
-                            )
-                        }
                     }
                 }
             }
@@ -417,20 +419,6 @@ private fun EmptyStickersCard() {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(16.dp),
-        )
-    }
-}
-
-@Composable
-private fun WhatsAppFooterButton(
-    isValid: Boolean,
-    onClick: () -> Unit,
-) {
-    Column {
-        Spacer(modifier = Modifier.height(4.dp))
-        AddToWhatsAppButton(
-            enabled = isValid,
-            onClick = onClick,
         )
     }
 }

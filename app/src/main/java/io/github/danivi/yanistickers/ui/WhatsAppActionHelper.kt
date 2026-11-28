@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonElevation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -158,10 +159,12 @@ fun AddToWhatsAppButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    elevation: ButtonElevation = ButtonDefaults.buttonElevation(),
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
+        elevation = elevation,
         colors = ButtonDefaults.buttonColors(
             containerColor = WhatsAppGreen,
             contentColor = Color.White,

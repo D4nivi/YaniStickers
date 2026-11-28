@@ -8,6 +8,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -37,6 +38,8 @@ class MainActivity : ComponentActivity() {
             YaniStickersTheme {
                 val app = LocalContext.current.applicationContext as Application
                 val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.PackList) }
+                // Se conserva fuera del `when` para mantener el scroll de la lista al entrar y volver de un pack
+                val packListState = rememberLazyListState()
                 val currentScreen = backStack.last()
 
                 BackHandler(enabled = backStack.size > 1) {
@@ -53,6 +56,7 @@ class MainActivity : ComponentActivity() {
                         }
                         PackListScreen(
                             viewModel = listViewModel,
+                            listState = packListState,
                             onOpenEditor = { packId -> backStack.add(AppScreen.PackEditor(packId)) },
                             onOpenBackup = { backStack.add(AppScreen.Backup) },
                         )

@@ -136,7 +136,7 @@ fun AboutUpdateDialog(
             title = { Text("Permitir instalación") },
             text = {
                 Text(
-                    "Para instalar actualizaciones directamente desde YaniStickers, activa «Permitir de esta fuente» " +
+                    "Para instalar actualizaciones directamente desde YaniStickers, activa \"Permitir de esta fuente\" " +
                         "en los ajustes de Android.",
                 )
             },

@@ -67,6 +67,17 @@
       <img src="img/importar-exportar.webp" width="240" alt="Importar y exportar (.zip)"><br>
     </td>
   </tr>
+  <tr>
+    <td align="center">
+      <img src="img/menu-acerca-de.webp" width="240" alt="Menú Acerca de"><br>
+    </td>
+    <td align="center">
+      <img src="img/menu-acerca-de-actualizado.webp" width="240" alt="Menú Acerca de con la app actualizada"><br>
+    </td>
+    <td align="center">
+      <img src="img/menu-acerca-de-actualización.webp" width="240" alt="Menú Acerca de con actualización disponible"><br>
+    </td>
+  </tr>
 </table>
 </div>
 

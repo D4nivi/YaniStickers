@@ -97,6 +97,18 @@ class StaticStickerEncoderTest {
         assertEquals(-StickerFramingTransform.MAX_PAN_FRACTION, clamped.normalizedPanX, 0.0001f)
         assertEquals(StickerFramingTransform.MAX_PAN_FRACTION, clamped.normalizedPanY, 0.0001f)
         assertEquals(90, clamped.rotationDegrees)
+
+        val shrunk = StickerFramingTransform(
+            mode = FramingMode.FIT,
+            zoom = 0.5f,
+        ).normalized()
+        assertEquals(0.5f, shrunk.zoom, 0.0001f)
+
+        val clampedMin = StickerFramingTransform(
+            mode = FramingMode.FIT,
+            zoom = 0.05f,
+        ).normalized()
+        assertEquals(StickerFramingTransform.MIN_ZOOM, clampedMin.zoom, 0.0001f)
     }
 
     @Test

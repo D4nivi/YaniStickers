@@ -129,7 +129,7 @@ object StickerFramingSnap {
         srcHeight: Int,
         contentBounds: OpaqueContentBounds?,
     ): Pair<Float, Boolean> {
-        val candidates = mutableListOf(StickerFramingTransform.MIN_ZOOM)
+        val candidates = mutableListOf(StickerFramingTransform.DEFAULT_ZOOM)
         if (raw.mode == FramingMode.FIT) {
             val fillZoom = if (contentBounds != null &&
                 !contentBounds.fillsImage &&

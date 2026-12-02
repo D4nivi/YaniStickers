@@ -100,4 +100,37 @@ class StickerFramingSnapTest {
         assertEquals(0.25f, centered.transform.normalizedPanY, 0.0001f)
         assertTrue(centered.guides.centerY)
     }
+
+    @Test
+    fun applySnap_allowsZoomBelowOneAndSnapsBackToDefault() {
+        // Zoom reducido a 0.5x -> se mantiene 0.5x e imanta a los bordes en ±0.25
+        val shrunkEdge = StickerFramingSnap.applySnap(
+            rawTransform = StickerFramingTransform(
+                mode = FramingMode.FIT,
+                zoom = 0.5f,
+                normalizedPanX = 0.24f,
+                normalizedPanY = 0.01f,
+            ),
+            srcWidth = 512,
+            srcHeight = 512,
+        )
+        assertEquals(0.5f, shrunkEdge.transform.zoom, 0.0001f)
+        assertFalse(shrunkEdge.guides.zoomSnap)
+        assertEquals(0.25f, shrunkEdge.transform.normalizedPanX, 0.0001f)
+        assertTrue(shrunkEdge.guides.rightEdge)
+        assertEquals(0f, shrunkEdge.transform.normalizedPanY, 0.0001f)
+        assertTrue(shrunkEdge.guides.centerY)
+
+        // Zoom ligeramente por debajo de 1x -> imanta al tamaño base 1.0x
+        val snapFromBelow = StickerFramingSnap.applySnap(
+            rawTransform = StickerFramingTransform(
+                mode = FramingMode.FIT,
+                zoom = 0.97f,
+            ),
+            srcWidth = 512,
+            srcHeight = 512,
+        )
+        assertEquals(StickerFramingTransform.DEFAULT_ZOOM, snapFromBelow.transform.zoom, 0.0001f)
+        assertTrue(snapFromBelow.guides.zoomSnap)
+    }
 }

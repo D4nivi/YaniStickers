@@ -48,7 +48,8 @@ data class StickerFramingTransform(
     }
 
     companion object {
-        const val MIN_ZOOM = 1f
+        const val MIN_ZOOM = 0.25f
+        const val DEFAULT_ZOOM = 1f
         const val MAX_ZOOM = 5f
         const val MAX_PAN_FRACTION = 1.25f
     }
@@ -257,7 +258,7 @@ object StaticStickerEncoder {
         val neededScaleUnit = max(1f / rotCw, 1f / rotCh)
         val fallbackScaleUnit = max(1f / effW, 1f / effH)
         val zoom = (neededScaleUnit / fallbackScaleUnit)
-            .coerceIn(StickerFramingTransform.MIN_ZOOM, StickerFramingTransform.MAX_ZOOM)
+            .coerceIn(StickerFramingTransform.DEFAULT_ZOOM, StickerFramingTransform.MAX_ZOOM)
 
         val dx = (bounds.left + bounds.right) / 2f - w / 2f
         val dy = (bounds.top + bounds.bottom) / 2f - h / 2f

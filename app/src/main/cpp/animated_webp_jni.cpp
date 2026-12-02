@@ -56,7 +56,9 @@ bool EncodeRgbaFrame(
     jint durationMs,
     jfloat quality,
     jboolean lossless,
-    jint method
+    jint method,
+    jint pass,
+    jboolean useSharpYuv
 ) {
     WebPPicture pic;
     if (!WebPPictureInit(&pic)) {
@@ -82,7 +84,8 @@ bool EncodeRgbaFrame(
     config.quality = std::clamp(static_cast<float>(quality), 0.0f, 100.0f);
     config.method = std::clamp(static_cast<int>(method), 0, 6);
     config.thread_level = 1;
-    config.pass = 1;
+    config.pass = std::clamp(static_cast<int>(pass), 1, 10);
+    config.use_sharp_yuv = useSharpYuv ? 1 : 0;
     config.preprocessing = 0;
     config.exact = 0;
 
@@ -117,7 +120,8 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeCreateEncoder(
     jint width,
     jint height,
     jint loopCount,
-    jboolean minimizeSize
+    jboolean minimizeSize,
+    jboolean allowMixed
 ) {
     if (width <= 0 || height <= 0) {
         return 0;
@@ -130,7 +134,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeCreateEncoder(
     enc_options.anim_params.loop_count = loopCount;
     enc_options.anim_params.bgcolor = 0x00000000u;
     enc_options.minimize_size = minimizeSize ? 1 : 0;
-    enc_options.allow_mixed = 0;
+    enc_options.allow_mixed = allowMixed ? 1 : 0;
 
     WebPAnimEncoder* enc = WebPAnimEncoderNew(width, height, &enc_options);
     if (enc == nullptr) {
@@ -155,7 +159,9 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeAddFrame(
     jint durationMs,
     jfloat quality,
     jboolean lossless,
-    jint method
+    jint method,
+    jint pass,
+    jboolean useSharpYuv
 ) {
     auto* session = reinterpret_cast<EncoderSession*>(handle);
     if (session == nullptr || session->enc == nullptr || bitmap == nullptr || durationMs <= 0) {
@@ -227,7 +233,9 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeAddFrame(
         durationMs,
         quality,
         lossless,
-        method
+        method,
+        pass,
+        useSharpYuv
     ) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -240,7 +248,9 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeAddRgbaBufferFrame
     jint durationMs,
     jfloat quality,
     jboolean lossless,
-    jint method
+    jint method,
+    jint pass,
+    jboolean useSharpYuv
 ) {
     auto* session = reinterpret_cast<EncoderSession*>(handle);
     if (session == nullptr || session->enc == nullptr || directRgbaBuffer == nullptr || durationMs <= 0) {
@@ -262,7 +272,9 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeAddRgbaBufferFrame
         durationMs,
         quality,
         lossless,
-        method
+        method,
+        pass,
+        useSharpYuv
     ) ? JNI_TRUE : JNI_FALSE;
 }
 

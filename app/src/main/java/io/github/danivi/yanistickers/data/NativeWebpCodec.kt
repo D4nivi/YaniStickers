@@ -19,7 +19,8 @@ object NativeWebpCodec {
         height: Int,
         loopCount: Int = 0,
         minimizeSize: Boolean = false,
-    ): EncoderSession = EncoderSession(width, height, loopCount, minimizeSize)
+        allowMixed: Boolean = false,
+    ): EncoderSession = EncoderSession(width, height, loopCount, minimizeSize, allowMixed)
 
     fun openDecoder(webpBytes: ByteArray): DecoderSession = DecoderSession(webpBytes)
 
@@ -28,8 +29,9 @@ object NativeWebpCodec {
         height: Int,
         loopCount: Int,
         minimizeSize: Boolean,
+        allowMixed: Boolean,
     ) : Closeable {
-        private var handle: Long = nativeCreateEncoder(width, height, loopCount, minimizeSize)
+        private var handle: Long = nativeCreateEncoder(width, height, loopCount, minimizeSize, allowMixed)
         private var closed = false
 
         init {
@@ -42,9 +44,11 @@ object NativeWebpCodec {
             quality: Float,
             lossless: Boolean = false,
             method: Int = 1,
+            pass: Int = 1,
+            useSharpYuv: Boolean = false,
         ) {
             check(!closed && handle != 0L) { "El codificador WebP ya fue cerrado." }
-            val ok = nativeAddFrame(handle, bitmap, durationMs, quality, lossless, method)
+            val ok = nativeAddFrame(handle, bitmap, durationMs, quality, lossless, method, pass, useSharpYuv)
             if (!ok) {
                 val detail = nativeGetLastError(handle) ?: "Error al añadir frame WebP."
                 error(detail)
@@ -57,6 +61,8 @@ object NativeWebpCodec {
             quality: Float,
             lossless: Boolean = false,
             method: Int = 1,
+            pass: Int = 1,
+            useSharpYuv: Boolean = false,
         ) {
             check(!closed && handle != 0L) { "El codificador WebP ya fue cerrado." }
             val ok = nativeAddRgbaBufferFrame(
@@ -66,6 +72,8 @@ object NativeWebpCodec {
                 quality = quality,
                 lossless = lossless,
                 method = method,
+                pass = pass,
+                useSharpYuv = useSharpYuv,
             )
             if (!ok) {
                 val detail = nativeGetLastError(handle) ?: "Error al añadir buffer RGBA WebP."
@@ -139,6 +147,7 @@ object NativeWebpCodec {
         height: Int,
         loopCount: Int,
         minimizeSize: Boolean,
+        allowMixed: Boolean,
     ): Long
 
     private external fun nativeAddFrame(
@@ -148,6 +157,8 @@ object NativeWebpCodec {
         quality: Float,
         lossless: Boolean,
         method: Int,
+        pass: Int,
+        useSharpYuv: Boolean,
     ): Boolean
 
     private external fun nativeAddRgbaBufferFrame(
@@ -157,6 +168,8 @@ object NativeWebpCodec {
         quality: Float,
         lossless: Boolean,
         method: Int,
+        pass: Int,
+        useSharpYuv: Boolean,
     ): Boolean
 
     private external fun nativeFinishEncoder(handle: Long): ByteArray?

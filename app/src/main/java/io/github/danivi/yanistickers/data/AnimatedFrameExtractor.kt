@@ -86,8 +86,8 @@ object AnimatedFrameExtractor {
 
     private const val MAX_SOURCE_TEMP_BYTES = 128L * 1024L * 1024L
     private const val MAX_PREVIEW_DIM = 1024
-    private const val MAX_VIDEO_FRAME_DIM = 768
-    private const val MAX_INITIAL_ANIM_FPS = 20
+    private const val MAX_VIDEO_FRAME_DIM = 1024
+    internal const val MAX_INITIAL_ANIM_FPS = 24
 
     fun createSessionTempDir(context: Context): File {
         val root = File(context.cacheDir, "animated_creator_sessions")

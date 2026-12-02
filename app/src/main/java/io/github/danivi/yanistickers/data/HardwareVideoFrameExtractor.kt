@@ -36,20 +36,39 @@ internal object HardwareVideoFrameExtractor {
         attribute vec2 aPosition;
         attribute vec2 aTexCoord;
         uniform mat4 uStMatrix;
-        varying vec2 vTexCoord;
+        uniform vec2 uSubpixelOffset;
+        varying vec2 vTexCoord0;
+        varying vec2 vTexCoord1;
+        varying vec2 vTexCoord2;
+        varying vec2 vTexCoord3;
         void main() {
             gl_Position = vec4(aPosition, 0.0, 1.0);
-            vTexCoord = (uStMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
+            vTexCoord0 = (uStMatrix * vec4(aTexCoord + vec2(-uSubpixelOffset.x, -uSubpixelOffset.y), 0.0, 1.0)).xy;
+            vTexCoord1 = (uStMatrix * vec4(aTexCoord + vec2( uSubpixelOffset.x, -uSubpixelOffset.y), 0.0, 1.0)).xy;
+            vTexCoord2 = (uStMatrix * vec4(aTexCoord + vec2(-uSubpixelOffset.x,  uSubpixelOffset.y), 0.0, 1.0)).xy;
+            vTexCoord3 = (uStMatrix * vec4(aTexCoord + vec2( uSubpixelOffset.x,  uSubpixelOffset.y), 0.0, 1.0)).xy;
         }
     """
 
     private const val FRAGMENT_SHADER = """
         #extension GL_OES_EGL_image_external : require
         precision mediump float;
-        varying vec2 vTexCoord;
+        varying vec2 vTexCoord0;
+        varying vec2 vTexCoord1;
+        varying vec2 vTexCoord2;
+        varying vec2 vTexCoord3;
         uniform samplerExternalOES sTexture;
+        uniform float uSupersample;
         void main() {
-            gl_FragColor = texture2D(sTexture, vTexCoord);
+            vec4 c0 = texture2D(sTexture, vTexCoord0);
+            if (uSupersample < 0.5) {
+                gl_FragColor = c0;
+            } else {
+                vec4 c1 = texture2D(sTexture, vTexCoord1);
+                vec4 c2 = texture2D(sTexture, vTexCoord2);
+                vec4 c3 = texture2D(sTexture, vTexCoord3);
+                gl_FragColor = (c0 + c1 + c2 + c3) * 0.25;
+            }
         }
     """
 
@@ -227,6 +246,11 @@ internal object HardwareVideoFrameExtractor {
         private val aPositionHandle: Int
         private val aTexCoordHandle: Int
         private val uStMatrixHandle: Int
+        private val uSubpixelOffsetHandle: Int
+        private val uSupersampleHandle: Int
+        private val subpixelOffsetX: Float
+        private val subpixelOffsetY: Float
+        private val supersampleEnabled: Float
 
         init {
             eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -289,6 +313,23 @@ internal object HardwareVideoFrameExtractor {
             aPositionHandle = GLES20.glGetAttribLocation(program, "aPosition")
             aTexCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
             uStMatrixHandle = GLES20.glGetUniformLocation(program, "uStMatrix")
+            uSubpixelOffsetHandle = GLES20.glGetUniformLocation(program, "uSubpixelOffset")
+            uSupersampleHandle = GLES20.glGetUniformLocation(program, "uSupersample")
+
+            val safeTransform = transform.normalized()
+            val baseScale = StaticStickerEncoder.computeBaseScale(
+                srcWidth = srcWidth,
+                srcHeight = srcHeight,
+                canvasSizePx = outputSizePx.toFloat(),
+                mode = safeTransform.mode,
+                rotationDegrees = safeTransform.rotationDegrees,
+            )
+            val totalScale = baseScale * safeTransform.zoom
+            val useSupersample = totalScale < 0.5f && totalScale > 0f && srcWidth > 0 && srcHeight > 0
+            // En espacio normalizado [0, 1] previo a uStMatrix, 1 px de salida equivale a 1 / (dim * totalScale)
+            subpixelOffsetX = if (useSupersample) 0.25f / (srcWidth.toFloat() * totalScale) else 0f
+            subpixelOffsetY = if (useSupersample) 0.25f / (srcHeight.toFloat() * totalScale) else 0f
+            supersampleEnabled = if (useSupersample) 1f else 0f
 
             // Transformar las 4 esquinas con la misma matriz que el lienzo Compose para que
             // glReadPixels produzca un buffer RGBA top-down idéntico al encuadre mostrado
@@ -338,6 +379,8 @@ internal object HardwareVideoFrameExtractor {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
             GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, stMatrix, 0)
+            GLES20.glUniform2f(uSubpixelOffsetHandle, subpixelOffsetX, subpixelOffsetY)
+            GLES20.glUniform1f(uSupersampleHandle, supersampleEnabled)
 
             positionBuffer.position(0)
             GLES20.glEnableVertexAttribArray(aPositionHandle)

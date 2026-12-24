@@ -8,9 +8,9 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
-import io.github.danivi.yanistickers.data.LocalPackStore
-import io.github.danivi.yanistickers.data.PackJsonParser
-import io.github.danivi.yanistickers.data.StickerPack
+import io.github.danivi.yanistickers.data.pack.LocalPackStore
+import io.github.danivi.yanistickers.data.pack.PackJsonParser
+import io.github.danivi.yanistickers.data.pack.StickerPack
 import java.io.FileNotFoundException
 
 /**

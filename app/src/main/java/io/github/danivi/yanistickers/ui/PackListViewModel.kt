@@ -7,10 +7,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import io.github.danivi.yanistickers.data.LocalPackStore
-import io.github.danivi.yanistickers.data.PackJsonParser
-import io.github.danivi.yanistickers.data.SeedPackInstaller
-import io.github.danivi.yanistickers.data.StickerPack
+import io.github.danivi.yanistickers.data.pack.LocalPackStore
+import io.github.danivi.yanistickers.data.pack.PackJsonParser
+import io.github.danivi.yanistickers.data.pack.SeedPackInstaller
+import io.github.danivi.yanistickers.data.pack.StickerPack
 import io.github.danivi.yanistickers.update.ApkInstaller
 import io.github.danivi.yanistickers.update.GitHubUpdateClient
 import io.github.danivi.yanistickers.update.UpdateReleaseInfo

@@ -5,10 +5,10 @@
 #   https://d.android.com/r/tools/r8/keep-rules
 
 # Conservar las clases puente JNI hacia libwebp y libopus aunque se active R8
--keep class io.github.danivi.yanistickers.data.NativeWebpCodec {
+-keep class io.github.danivi.yanistickers.data.animated.NativeWebpCodec {
     native <methods>;
 }
--keep class io.github.danivi.yanistickers.data.NativeWebpCodec$* { *; }
--keep class io.github.danivi.yanistickers.data.NativeOpusEncoder {
+-keep class io.github.danivi.yanistickers.data.animated.NativeWebpCodec$* { *; }
+-keep class io.github.danivi.yanistickers.data.audio.NativeOpusEncoder {
     native <methods>;
 }

@@ -6,11 +6,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import io.github.danivi.yanistickers.data.LocalPackStore
-import io.github.danivi.yanistickers.data.PackJsonParser
-import io.github.danivi.yanistickers.data.StaticStickerEncoder
-import io.github.danivi.yanistickers.data.StickerItem
-import io.github.danivi.yanistickers.data.StickerPack
+import io.github.danivi.yanistickers.data.pack.LocalPackStore
+import io.github.danivi.yanistickers.data.pack.PackJsonParser
+import io.github.danivi.yanistickers.data.image.StaticStickerEncoder
+import io.github.danivi.yanistickers.data.pack.StickerItem
+import io.github.danivi.yanistickers.data.pack.StickerPack
 import io.github.danivi.yanistickers.validation.PackValidationReport
 import io.github.danivi.yanistickers.validation.PackValidator
 import io.github.danivi.yanistickers.validation.StickerValidationReport

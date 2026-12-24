@@ -1,6 +1,6 @@
 package io.github.danivi.yanistickers.whatsapp
 
-import io.github.danivi.yanistickers.data.PackJsonParser
+import io.github.danivi.yanistickers.data.pack.PackJsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

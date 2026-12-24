@@ -6,7 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import io.github.danivi.yanistickers.data.StickerPack
+import io.github.danivi.yanistickers.data.pack.StickerPack
 
 enum class WhatsAppTarget(val packageName: String, val displayName: String) {
     CONSUMER(WhatsAppContract.CONSUMER_PACKAGE, "WhatsApp"),

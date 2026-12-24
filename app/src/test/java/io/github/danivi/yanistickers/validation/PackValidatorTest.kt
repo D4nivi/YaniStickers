@@ -1,7 +1,7 @@
 package io.github.danivi.yanistickers.validation
 
-import io.github.danivi.yanistickers.data.StickerItem
-import io.github.danivi.yanistickers.data.StickerPack
+import io.github.danivi.yanistickers.data.pack.StickerItem
+import io.github.danivi.yanistickers.data.pack.StickerPack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

@@ -1,9 +1,9 @@
 package io.github.danivi.yanistickers.validation
 
-import io.github.danivi.yanistickers.data.LocalPackStore
-import io.github.danivi.yanistickers.data.PackJsonParser
-import io.github.danivi.yanistickers.data.StickerItem
-import io.github.danivi.yanistickers.data.StickerPack
+import io.github.danivi.yanistickers.data.pack.LocalPackStore
+import io.github.danivi.yanistickers.data.pack.PackJsonParser
+import io.github.danivi.yanistickers.data.pack.StickerItem
+import io.github.danivi.yanistickers.data.pack.StickerPack
 import java.io.File
 
 /**

@@ -155,7 +155,7 @@ std::vector<uint8_t> BuildOpusTagsPacket() {
 extern "C" {
 
 JNIEXPORT jbyteArray JNICALL
-Java_io_github_danivi_yanistickers_data_NativeOpusEncoder_nativeEncodeMono48kPcm(
+Java_io_github_danivi_yanistickers_data_audio_NativeOpusEncoder_nativeEncodeMono48kPcm(
     JNIEnv* env,
     jobject /*thiz*/,
     jshortArray pcmSamples,

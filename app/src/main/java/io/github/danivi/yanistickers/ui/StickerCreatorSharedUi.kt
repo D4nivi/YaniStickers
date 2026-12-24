@@ -76,11 +76,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.danivi.yanistickers.R
-import io.github.danivi.yanistickers.data.FramingMode
-import io.github.danivi.yanistickers.data.FramingSnapGuides
-import io.github.danivi.yanistickers.data.ProbedAudioSource
-import io.github.danivi.yanistickers.data.StaticStickerEncoder
-import io.github.danivi.yanistickers.data.StickerFramingTransform
+import io.github.danivi.yanistickers.data.image.FramingMode
+import io.github.danivi.yanistickers.data.image.FramingSnapGuides
+import io.github.danivi.yanistickers.data.audio.ProbedAudioSource
+import io.github.danivi.yanistickers.data.image.StaticStickerEncoder
+import io.github.danivi.yanistickers.data.image.StickerFramingTransform
 import io.github.danivi.yanistickers.validation.PackValidator
 import java.io.File
 import kotlin.math.abs

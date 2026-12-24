@@ -114,7 +114,7 @@ bool EncodeRgbaFrame(
 extern "C" {
 
 JNIEXPORT jlong JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeCreateEncoder(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeCreateEncoder(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
     jint width,
@@ -151,7 +151,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeCreateEncoder(
 }
 
 JNIEXPORT jboolean JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeAddFrame(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeAddFrame(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle,
@@ -240,7 +240,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeAddFrame(
 }
 
 JNIEXPORT jboolean JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeAddRgbaBufferFrame(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeAddRgbaBufferFrame(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle,
@@ -279,7 +279,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeAddRgbaBufferFrame
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeFinishEncoder(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeFinishEncoder(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle
@@ -318,7 +318,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeFinishEncoder(
 }
 
 JNIEXPORT jstring JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeGetLastError(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeGetLastError(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle
@@ -331,7 +331,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeGetLastError(
 }
 
 JNIEXPORT void JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeDestroyEncoder(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeDestroyEncoder(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
     jlong handle
@@ -346,7 +346,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeDestroyEncoder(
 }
 
 JNIEXPORT jlong JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeCreateDecoder(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeCreateDecoder(
     JNIEnv* env,
     jobject /*thiz*/,
     jbyteArray webpBytes
@@ -400,7 +400,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeCreateDecoder(
 }
 
 JNIEXPORT jintArray JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeGetDecoderInfo(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeGetDecoderInfo(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle
@@ -418,7 +418,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeGetDecoderInfo(
 }
 
 JNIEXPORT jint JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeDecodeNextFrame(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeDecodeNextFrame(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle,
@@ -488,7 +488,7 @@ Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeDecodeNextFrame(
 }
 
 JNIEXPORT void JNICALL
-Java_io_github_danivi_yanistickers_data_NativeWebpCodec_nativeDestroyDecoder(
+Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeDestroyDecoder(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
     jlong handle

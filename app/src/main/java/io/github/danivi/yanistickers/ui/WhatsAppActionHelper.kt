@@ -66,8 +66,8 @@ import coil3.gif.AnimatedImageDecoder
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import io.github.danivi.yanistickers.R
-import io.github.danivi.yanistickers.data.PackJsonParser
-import io.github.danivi.yanistickers.data.StickerPack
+import io.github.danivi.yanistickers.data.pack.PackJsonParser
+import io.github.danivi.yanistickers.data.pack.StickerPack
 import io.github.danivi.yanistickers.ui.theme.WhatsAppGreen
 import io.github.danivi.yanistickers.validation.PackValidator
 import io.github.danivi.yanistickers.whatsapp.WhatsAppBridge

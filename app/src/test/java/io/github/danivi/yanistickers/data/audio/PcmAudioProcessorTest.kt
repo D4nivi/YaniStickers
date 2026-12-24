@@ -1,0 +1,64 @@
+package io.github.danivi.yanistickers.data.audio
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+class PcmAudioProcessorTest {
+
+    @Test
+    fun downmixToMono_averagesStereoChannels() {
+        val stereo = floatArrayOf(1.0f, 0.0f, -0.5f, 0.5f, 0.4f, 0.8f)
+        val mono = PcmAudioProcessor.downmixToMono(stereo, channelCount = 2)
+
+        assertEquals(3, mono.size)
+        assertEquals(0.5f, mono[0], 1e-4f)
+        assertEquals(0.0f, mono[1], 1e-4f)
+        assertEquals(0.6f, mono[2], 1e-4f)
+    }
+
+    @Test
+    fun resampleAndApplySpeed_adjustsLengthProportionallyAndClampsTo10Seconds() {
+        // 1 s a 24 kHz -> 1 s a 48 kHz (48.000 muestras) a velocidad 1x
+        val oneSec24k = FloatArray(24_000) { idx -> sin(2.0 * PI * 440.0 * idx / 24_000.0).toFloat() * 0.5f }
+        val resampled1x = PcmAudioProcessor.resampleAndApplySpeed(oneSec24k, sourceSampleRate = 24_000, speedMultiplier = 1.0f)
+        assertEquals(48_000, resampled1x.size)
+
+        // A velocidad 2x dura la mitad (0.5 s = 24.000 muestras)
+        val resampled2x = PcmAudioProcessor.resampleAndApplySpeed(oneSec24k, sourceSampleRate = 24_000, speedMultiplier = 2.0f)
+        assertEquals(24_000, resampled2x.size)
+
+        // A velocidad 0.5x dura el doble (2 s = 96.000 muestras)
+        val resampledHalf = PcmAudioProcessor.resampleAndApplySpeed(oneSec24k, sourceSampleRate = 24_000, speedMultiplier = 0.5f)
+        assertEquals(96_000, resampledHalf.size)
+
+        // Audio de 12 s recortado a máximo 10 s (480.000 muestras)
+        val twelveSec48k = FloatArray(48_000 * 12) { 0.25f }
+        val clamped = PcmAudioProcessor.processMonoForOpus(
+            monoSamples = twelveSec48k,
+            sourceSampleRate = 48_000,
+            maxDurationMs = 10_000L,
+        )
+        assertEquals(PcmAudioProcessor.MAX_OUTPUT_SAMPLES_48K, clamped.size)
+        // Debe haber aplicado fade-out suave al final al haberse recortado
+        assertTrue(abs(clamped.last().toInt()) < abs(clamped[clamped.size / 2].toInt()))
+    }
+
+    @Test
+    fun normalizeLoudness_raisesQuietSignalWithoutClippingAndPreservesSilence() {
+        val quietSine = FloatArray(4800) { idx -> (sin(2.0 * PI * 440.0 * idx / 48_000.0) * 0.05).toFloat() }
+        val normalized = PcmAudioProcessor.normalizeLoudness(quietSine)
+        val peakBefore = quietSine.maxOf { abs(it) }
+        val peakAfter = normalized.maxOf { abs(it) }
+
+        assertTrue(peakAfter > peakBefore)
+        assertTrue(peakAfter <= 0.90f)
+
+        val silence = FloatArray(1000) { 0f }
+        val normalizedSilence = PcmAudioProcessor.normalizeLoudness(silence)
+        assertEquals(0f, normalizedSilence.maxOf { abs(it) }, 1e-6f)
+    }
+}

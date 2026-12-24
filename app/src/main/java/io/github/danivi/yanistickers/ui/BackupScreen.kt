@@ -57,9 +57,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.danivi.yanistickers.R
-import io.github.danivi.yanistickers.data.ConflictResolution
-import io.github.danivi.yanistickers.data.StagedBackup
-import io.github.danivi.yanistickers.data.StagedPackEntry
+import io.github.danivi.yanistickers.data.backup.ConflictResolution
+import io.github.danivi.yanistickers.data.backup.StagedBackup
+import io.github.danivi.yanistickers.data.backup.StagedPackEntry
 import io.github.danivi.yanistickers.ui.theme.ImportTeal
 import io.github.danivi.yanistickers.ui.theme.PureWhite
 

@@ -77,7 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.danivi.yanistickers.R
-import io.github.danivi.yanistickers.data.StickerPack
+import io.github.danivi.yanistickers.data.pack.StickerPack
 import io.github.danivi.yanistickers.ui.theme.IconActionContainer
 import io.github.danivi.yanistickers.ui.theme.OnIconActionContainer
 import io.github.danivi.yanistickers.validation.PackValidator

@@ -187,8 +187,11 @@ object AudioTrackExtractor {
             }
 
             extractor.selectTrack(trackIndex)
+            val trackBaseUs = extractor.sampleTime.takeIf { it > 0L } ?: 0L
+            val startUs = trackBaseUs + safeStartMs * 1000L
+            val endUs = trackBaseUs + targetEndMs * 1000L
             if (safeStartMs > 0L) {
-                extractor.seekTo(safeStartMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
 
             var sampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
@@ -212,12 +215,9 @@ object AudioTrackExtractor {
                 start()
             }
 
-            val startUs = safeStartMs * 1000L
-            val endUs = targetEndMs * 1000L
-            // Tope de seguridad de muestras mono en origen (+200 ms de margen)
-            val maxSourceSamples = (((targetEndMs - safeStartMs + 200L) * sampleRate.toLong()) / 1000L)
-                .toInt()
-                .coerceIn(1024, 1_500_000)
+            val targetSpanMs = (targetEndMs - safeStartMs).coerceAtLeast(1L)
+            // Recalcular dinámicamente si MediaCodec actualiza sampleRate (p. ej. HE-AAC/SBR 24 kHz -> 48 kHz)
+            var maxSourceSamples = computeMaxSourceSamples(targetSpanMs, sampleRate)
             val monoAccumulator = FloatAccumulator(initialCapacity = min(maxSourceSamples, 65_536))
 
             val bufferInfo = MediaCodec.BufferInfo()
@@ -227,14 +227,17 @@ object AudioTrackExtractor {
             var idleLoops = 0
 
             while (!outputDone && !reachedTargetEnd && idleLoops < MAX_DECODE_IDLE_LOOPS) {
+                var madeProgress = false
+
                 if (!inputDone) {
                     val inIndex = codec.dequeueInputBuffer(CODEC_TIMEOUT_US)
                     if (inIndex >= 0) {
+                        madeProgress = true
                         val inBuffer = codec.getInputBuffer(inIndex)
                         if (inBuffer != null) {
                             val sampleSize = extractor.readSampleData(inBuffer, 0)
                             val sampleTimeUs = extractor.sampleTime
-                            if (sampleSize < 0 || sampleTimeUs > endUs + 250_000L) {
+                            if (sampleSize < 0 || (sampleTimeUs >= 0L && sampleTimeUs > endUs + 500_000L)) {
                                 codec.queueInputBuffer(
                                     inIndex,
                                     0,
@@ -257,78 +260,90 @@ object AudioTrackExtractor {
                     }
                 }
 
-                val outIndex = codec.dequeueOutputBuffer(bufferInfo, CODEC_TIMEOUT_US)
-                when {
-                    outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val outFormat = codec.outputFormat
-                        if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            sampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
-                        }
-                        if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                            channelCount = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
-                        }
-                        if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                            pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                        }
-                        idleLoops = 0
-                    }
-                    outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                        idleLoops++
-                    }
-                    outIndex >= 0 -> {
-                        idleLoops = 0
-                        val outBuffer = codec.getOutputBuffer(outIndex)
-                        if (outBuffer != null && bufferInfo.size > 0) {
-                            val bytesPerSample = when (pcmEncoding) {
-                                AudioFormat.ENCODING_PCM_FLOAT -> 4
-                                AudioFormat.ENCODING_PCM_8BIT -> 1
-                                else -> 2
+                var drainTimeoutUs = CODEC_TIMEOUT_US
+                while (!outputDone && !reachedTargetEnd) {
+                    val outIndex = codec.dequeueOutputBuffer(bufferInfo, drainTimeoutUs)
+                    drainTimeoutUs = 0L
+                    when {
+                        outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            madeProgress = true
+                            val outFormat = codec.outputFormat
+                            if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                sampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                                maxSourceSamples = computeMaxSourceSamples(targetSpanMs, sampleRate)
                             }
-                            val frameStrideBytes = bytesPerSample * channelCount
-                            val totalFrames = bufferInfo.size / frameStrideBytes
-                            if (totalFrames > 0) {
-                                val bufStartUs = bufferInfo.presentationTimeUs
-                                val frameDurationUs = 1_000_000.0 / sampleRate.toDouble()
-                                val bufEndUs = bufStartUs + (totalFrames * frameDurationUs).roundToLong()
+                            if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                channelCount = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                            }
+                            if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
+                        }
+                        outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            break
+                        }
+                        outIndex >= 0 -> {
+                            madeProgress = true
+                            val isCodecConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            val outBuffer = codec.getOutputBuffer(outIndex)
+                            if (!isCodecConfig && outBuffer != null && bufferInfo.size > 0) {
+                                val bytesPerSample = when (pcmEncoding) {
+                                    AudioFormat.ENCODING_PCM_FLOAT -> 4
+                                    AudioFormat.ENCODING_PCM_8BIT -> 1
+                                    else -> 2
+                                }
+                                val frameStrideBytes = bytesPerSample * channelCount
+                                val totalFrames = bufferInfo.size / frameStrideBytes
+                                if (totalFrames > 0) {
+                                    val bufStartUs = bufferInfo.presentationTimeUs
+                                    val frameDurationUs = 1_000_000.0 / sampleRate.toDouble()
+                                    val bufEndUs = bufStartUs + (totalFrames * frameDurationUs).roundToLong()
 
-                                if (bufStartUs >= endUs) {
-                                    reachedTargetEnd = true
-                                } else if (bufEndUs > startUs) {
-                                    val skipFrames = if (bufStartUs < startUs) {
-                                        ((startUs - bufStartUs) / frameDurationUs).toInt().coerceIn(0, totalFrames)
-                                    } else {
-                                        0
-                                    }
-                                    val keepUntilFrame = if (bufEndUs > endUs) {
+                                    if (bufStartUs >= endUs) {
                                         reachedTargetEnd = true
-                                        ((endUs - bufStartUs) / frameDurationUs).toInt().coerceIn(skipFrames, totalFrames)
-                                    } else {
-                                        totalFrames
-                                    }
+                                    } else if (bufEndUs > startUs) {
+                                        val skipFrames = if (bufStartUs < startUs) {
+                                            ((startUs - bufStartUs) / frameDurationUs).toInt().coerceIn(0, totalFrames)
+                                        } else {
+                                            0
+                                        }
+                                        val keepUntilFrame = if (bufEndUs > endUs) {
+                                            reachedTargetEnd = true
+                                            ((endUs - bufStartUs) / frameDurationUs).toInt().coerceIn(skipFrames, totalFrames)
+                                        } else {
+                                            totalFrames
+                                        }
 
-                                    if (keepUntilFrame > skipFrames) {
-                                        outBuffer.order(ByteOrder.LITTLE_ENDIAN)
-                                        appendDecodedMonoFrames(
-                                            buffer = outBuffer,
-                                            baseOffset = bufferInfo.offset,
-                                            pcmEncoding = pcmEncoding,
-                                            channelCount = channelCount,
-                                            fromFrame = skipFrames,
-                                            toFrameExclusive = keepUntilFrame,
-                                            out = monoAccumulator,
-                                        )
+                                        if (keepUntilFrame > skipFrames) {
+                                            outBuffer.order(ByteOrder.LITTLE_ENDIAN)
+                                            appendDecodedMonoFrames(
+                                                buffer = outBuffer,
+                                                baseOffset = bufferInfo.offset,
+                                                pcmEncoding = pcmEncoding,
+                                                channelCount = channelCount,
+                                                fromFrame = skipFrames,
+                                                toFrameExclusive = keepUntilFrame,
+                                                out = monoAccumulator,
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-                        codec.releaseOutputBuffer(outIndex, false)
-                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            outputDone = true
-                        }
-                        if (monoAccumulator.size >= maxSourceSamples) {
-                            reachedTargetEnd = true
+                            codec.releaseOutputBuffer(outIndex, false)
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                outputDone = true
+                            }
+                            if (monoAccumulator.size >= maxSourceSamples) {
+                                reachedTargetEnd = true
+                            }
                         }
                     }
+                }
+
+                if (madeProgress) {
+                    idleLoops = 0
+                } else {
+                    idleLoops++
                 }
             }
 
@@ -360,6 +375,14 @@ object AudioTrackExtractor {
             runCatching { codec?.release() }
             runCatching { extractor.release() }
         }
+    }
+
+    internal fun computeMaxSourceSamples(targetSpanMs: Long, sampleRate: Int): Int {
+        val safeSpanMs = targetSpanMs.coerceAtLeast(1L)
+        val safeRate = sampleRate.coerceAtLeast(8_000).toLong()
+        return (((safeSpanMs + 1_000L) * safeRate) / 1000L)
+            .coerceIn(1024L, 2_500_000L)
+            .toInt()
     }
 
     private fun appendDecodedMonoFrames(

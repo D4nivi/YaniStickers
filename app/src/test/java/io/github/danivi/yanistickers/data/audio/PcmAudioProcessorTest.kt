@@ -61,4 +61,13 @@ class PcmAudioProcessorTest {
         val normalizedSilence = PcmAudioProcessor.normalizeLoudness(silence)
         assertEquals(0f, normalizedSilence.maxOf { abs(it) }, 1e-6f)
     }
+
+    @Test
+    fun computeMaxSourceSamples_scalesWithUpdatedHeAacSampleRate() {
+        val at24k = AudioTrackExtractor.computeMaxSourceSamples(targetSpanMs = 4_000L, sampleRate = 24_000)
+        val at48k = AudioTrackExtractor.computeMaxSourceSamples(targetSpanMs = 4_000L, sampleRate = 48_000)
+
+        assertTrue(at48k > 4 * 48_000)
+        assertEquals(at24k * 2, at48k)
+    }
 }

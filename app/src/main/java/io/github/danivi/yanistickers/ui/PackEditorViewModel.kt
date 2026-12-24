@@ -31,6 +31,7 @@ data class EditorStickerUi(
     val item: StickerItem,
     val assetFile: File?,
     val validation: StickerValidationReport?,
+    val soundFile: File? = null,
 )
 
 data class PackEditorUiState(
@@ -101,11 +102,13 @@ class PackEditorViewModel(
                     val report = PackValidator.validate(store, pack)
                     val stickerRows = pack.stickers.mapIndexed { index, item ->
                         val assetName = PackJsonParser.extractStickerAssetName(item.file)
+                        val soundAssetName = PackJsonParser.extractStickerSoundAssetName(item.soundFile)
                         EditorStickerUi(
                             index = index,
                             item = item,
                             assetFile = assetName?.let { store.resolveAssetFile(pack.identifier, it) },
                             validation = report.stickerReports.getOrNull(index),
+                            soundFile = soundAssetName?.let { store.resolveAssetFile(pack.identifier, it) },
                         )
                     }
                     LoadedEditorData(

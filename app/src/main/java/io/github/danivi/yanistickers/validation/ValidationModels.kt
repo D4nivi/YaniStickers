@@ -25,6 +25,7 @@ data class StickerValidationReport(
     val assetName: String?,
     val imageInfo: InspectedImageInfo?,
     val issues: List<ValidationIssue>,
+    val soundInfo: InspectedOggOpusInfo? = null,
 ) {
     val errors: List<ValidationIssue>
         get() = issues.filter { it.severity == ValidationSeverity.ERROR }

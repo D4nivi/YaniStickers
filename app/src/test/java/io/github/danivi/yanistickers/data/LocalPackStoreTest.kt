@@ -289,4 +289,49 @@ class LocalPackStoreTest {
             // Esperado
         }
     }
+
+    @Test
+    fun soundStickers_persistResolvePreserveOnReplaceAndCleanUpOnRemove() {
+        val packsRoot = tempFolder.newFolder("packs_sound")
+        val autoTrayBytes = TestImageBuilders.staticVp8lWebp(96, 96)
+        val store = LocalPackStore(
+            packsRootDir = packsRoot,
+            stickerToTrayConverter = { autoTrayBytes },
+        )
+        val pack = store.createPack(name = "Pack Sonido", publisher = "Yani", animated = false)
+        val stickerBytes = TestImageBuilders.staticVp8lWebp(512, 512)
+        val opusBytes = io.github.danivi.yanistickers.validation.TestOpusBuilders.validOggOpus(durationMs = 1_800L)
+
+        val withSound = store.addSticker(
+            identifier = pack.identifier,
+            webpBytes = stickerBytes,
+            emojis = listOf("🔊"),
+            soundBytes = opusBytes,
+        )!!
+        store.addSticker(pack.identifier, stickerBytes, listOf("😀"))
+        store.addSticker(pack.identifier, stickerBytes, listOf("🎉"))
+
+        val soundPath = withSound.stickers[0].soundFile
+        val soundAsset = PackJsonParser.extractStickerSoundAssetName(soundPath)!!
+        val resolvedSound = store.resolveAssetFile(pack.identifier, soundAsset)
+        assertNotNull(resolvedSound)
+        assertArrayEquals(opusBytes, resolvedSound!!.readBytes())
+        assertTrue(PackValidator.validate(store, store.getPack(pack.identifier)!!).isValid)
+
+        // Al reencuadrar/reemplazar en modo edición se preserva el sonido existente
+        val afterReplace = store.replaceSticker(
+            identifier = pack.identifier,
+            stickerIndex = 0,
+            webpBytes = stickerBytes,
+            emojis = listOf("🔥"),
+        )!!
+        assertEquals(soundPath, afterReplace.stickers[0].soundFile)
+        assertNotNull(store.resolveAssetFile(pack.identifier, soundAsset))
+
+        // Al eliminar el sticker se limpia también su archivo .opus del disco
+        val packDir = store.getPackDirectory(pack.identifier)!!
+        store.removeSticker(pack.identifier, 0)!!
+        assertNull(store.resolveAssetFile(pack.identifier, soundAsset))
+        assertFalse(File(packDir, soundPath).exists())
+    }
 }

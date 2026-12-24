@@ -7,12 +7,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import io.github.danivi.yanistickers.data.AudioTrackExtractor
 import io.github.danivi.yanistickers.data.FramingMode
 import io.github.danivi.yanistickers.data.FramingSnapGuides
 import io.github.danivi.yanistickers.data.LocalPackStore
 import io.github.danivi.yanistickers.data.OpaqueContentBounds
 import io.github.danivi.yanistickers.data.PackJsonParser
 import io.github.danivi.yanistickers.data.StaticStickerEncoder
+import io.github.danivi.yanistickers.data.StickerAudioEncoder
 import io.github.danivi.yanistickers.data.StickerFramingSnap
 import io.github.danivi.yanistickers.data.StickerFramingTransform
 import io.github.danivi.yanistickers.data.StickerItem
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class StaticStickerCreatorUiState(
     val forTray: Boolean = false,
@@ -43,6 +46,8 @@ data class StaticStickerCreatorUiState(
     val nameInput: String = "",
     val emojisInput: String = "😀",
     val accessibilityInput: String = "",
+    val isProbingAudio: Boolean = false,
+    val audioSelection: StickerAudioSelection = StickerAudioSelection.None,
     val saved: Boolean = false,
     val message: String? = null,
 ) {
@@ -62,7 +67,7 @@ data class StaticStickerCreatorUiState(
 
     val canSave: Boolean
         get() {
-            if (isDecoding || isSaving || sourceBitmap == null) {
+            if (isDecoding || isProbingAudio || isSaving || sourceBitmap == null) {
                 return false
             }
             if (forTray) return true
@@ -95,6 +100,8 @@ class StaticStickerCreatorViewModel(
 
     private var currentSessionId: Long = -1L
     private var loadSessionJob: Job? = null
+    private var audioProbeJob: Job? = null
+    private var audioSessionDir: File = AudioTrackExtractor.createStaticAudioSessionDir(application)
     private var existingContentBounds: OpaqueContentBounds? = null
     private var rawTransform: StickerFramingTransform = StickerFramingTransform()
 
@@ -107,6 +114,8 @@ class StaticStickerCreatorViewModel(
         if (currentSessionId == sessionId) return
         currentSessionId = sessionId
         loadSessionJob?.cancel()
+        audioProbeJob?.cancel()
+        releaseAudioTempFiles(createFreshDir = true)
         existingContentBounds = null
         rawTransform = StickerFramingTransform()
         val isEdit = !forTray && editingStickerIndex != null
@@ -310,10 +319,52 @@ class StaticStickerCreatorViewModel(
         }
     }
 
+    fun onAudioSelected(uri: Uri) {
+        if (forTray || _uiState.value.isEditMode) return
+        audioProbeJob?.cancel()
+        audioProbeJob = viewModelScope.launch {
+            _uiState.update { it.copy(isProbingAudio = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    AudioTrackExtractor.probeExternalAudio(
+                        context = getApplication(),
+                        uri = uri,
+                        sessionDir = audioSessionDir,
+                    )
+                }
+            }
+            result.onSuccess { probed ->
+                _uiState.update {
+                    it.copy(
+                        isProbingAudio = false,
+                        audioSelection = StickerAudioSelection.ExternalFile(probed),
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isProbingAudio = false,
+                        message = error.message ?: "No se pudo leer el archivo de audio seleccionado.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAudio() {
+        audioProbeJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isProbingAudio = false,
+                audioSelection = StickerAudioSelection.None,
+            )
+        }
+    }
+
     fun save() {
         val current = _uiState.value
         val bitmap = current.sourceBitmap ?: return
-        if (current.isDecoding || current.isSaving) return
+        if (current.isDecoding || current.isProbingAudio || current.isSaving) return
         if (!forTray) {
             val emojis = PackJsonParser.splitEmojisGraphemes(current.emojisInput)
             if (emojis.size !in PackValidator.MIN_EMOJIS..PackValidator.MAX_EMOJIS) return
@@ -347,6 +398,21 @@ class StaticStickerCreatorViewModel(
                             maxBytes = current.maxBytes,
                         )
                     }
+                    val encodedAudio = if (!forTray && editIndex == null) {
+                        val externalAudio = (current.audioSelection as? StickerAudioSelection.ExternalFile)?.probe
+                        if (externalAudio != null) {
+                            withContext(Dispatchers.Default) {
+                                StickerAudioEncoder.encodeExternalAudio(
+                                    probe = externalAudio,
+                                    maxDurationMs = PackValidator.MAX_SOUND_DURATION_MS,
+                                )
+                            }
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
                     withContext(Dispatchers.IO) {
                         when {
                             forTray -> store.updateTrayIcon(
@@ -367,6 +433,7 @@ class StaticStickerCreatorViewModel(
                                 emojis = emojis,
                                 accessibilityText = current.accessibilityInput,
                                 name = current.nameInput,
+                                soundBytes = encodedAudio?.bytes,
                             ) ?: error("No se encontró el pack.")
                         }
                     }
@@ -389,8 +456,18 @@ class StaticStickerCreatorViewModel(
         _uiState.update { it.copy(message = null) }
     }
 
+    private fun releaseAudioTempFiles(createFreshDir: Boolean) {
+        runCatching { audioSessionDir.deleteRecursively() }
+        if (createFreshDir) {
+            audioSessionDir = AudioTrackExtractor.createStaticAudioSessionDir(getApplication())
+            AudioTrackExtractor.cleanupStaleStaticAudioSessions(getApplication(), keepDir = audioSessionDir)
+        }
+    }
+
     override fun onCleared() {
         loadSessionJob?.cancel()
+        audioProbeJob?.cancel()
+        releaseAudioTempFiles(createFreshDir = false)
     }
 
     private fun updateDirectTransform(transformBlock: StickerFramingTransform.() -> StickerFramingTransform) {

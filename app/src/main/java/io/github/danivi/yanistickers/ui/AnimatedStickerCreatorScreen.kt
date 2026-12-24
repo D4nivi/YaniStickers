@@ -104,8 +104,10 @@ fun AnimatedStickerCreatorScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var launchedInitialPicker by rememberSaveable { mutableStateOf(false) }
+    var showAudio by rememberSaveable { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var showChangeSourceMenu by remember { mutableStateOf(false) }
+    var isExternalAudioPreviewPlaying by remember { mutableStateOf(false) }
 
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -120,6 +122,14 @@ fun AnimatedStickerCreatorScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.onMediaSelected(uri)
+        }
+    }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onAudioSelected(uri)
         }
     }
 
@@ -237,6 +247,7 @@ fun AnimatedStickerCreatorScreen(
                         trimStartMs = state.trimStartMs,
                         trimEndMs = state.effectiveTrimEndMs,
                         speedMultiplier = state.speedMultiplier,
+                        unmuteVideoAudio = state.isVideoAudioEnabled && !state.isSaving && !isExternalAudioPreviewPlaying,
                         onTransformGesture = viewModel::applyGesture,
                         onTransformGestureEnd = viewModel::onTransformGestureEnd,
                     )
@@ -305,6 +316,31 @@ fun AnimatedStickerCreatorScreen(
                     enabled = !state.isProbing && !state.isSaving,
                     onSpeedChange = viewModel::onSpeedChange,
                 )
+
+                if (!state.isEditMode) {
+                    val maxSoundDurationMs = state.estimatedOutputDurationMs
+                        .takeIf { it > 0L }
+                        ?.coerceAtMost(PackValidator.MAX_SOUND_DURATION_MS)
+                        ?: PackValidator.MAX_SOUND_DURATION_MS
+                    StickerAudioCard(
+                        expanded = showAudio,
+                        onToggleExpanded = { showAudio = !showAudio },
+                        selection = state.audioSelection,
+                        isProbingAudio = state.isProbingAudio,
+                        maxDurationMs = maxSoundDurationMs,
+                        isAnimatedSticker = true,
+                        enabled = !state.isProbing && !state.isSaving,
+                        hasVideoAudioTrack = state.hasVideoAudioTrack,
+                        onToggleVideoAudio = viewModel::setUseVideoAudio,
+                        onPickExternalAudio = {
+                            audioPickerLauncher.launch(arrayOf("audio/*"))
+                        },
+                        onClearAudio = viewModel::clearAudio,
+                        onPreviewPlayingChanged = { playing ->
+                            isExternalAudioPreviewPlaying = playing
+                        },
+                    )
+                }
 
                 AdvancedStickerMetadataCard(
                     expanded = showAdvanced,
@@ -392,6 +428,7 @@ private fun LiveVideoFramingPreviewBox(
     trimStartMs: Long,
     trimEndMs: Long,
     speedMultiplier: Float,
+    unmuteVideoAudio: Boolean,
     onTransformGesture: (zoomChange: Float, panDeltaX: Float, panDeltaY: Float, canvasSizePx: Float) -> Unit,
     onTransformGestureEnd: () -> Unit,
 ) {
@@ -402,6 +439,7 @@ private fun LiveVideoFramingPreviewBox(
     var isPrepared by remember(probe.sourceFile.absolutePath) { mutableStateOf(false) }
     var lastAppliedTrimStart by remember(probe.sourceFile.absolutePath) { mutableLongStateOf(-1L) }
     var appliedSpeed by remember(probe.sourceFile.absolutePath) { mutableFloatStateOf(1f) }
+    var appliedAudioEnabled by remember(probe.sourceFile.absolutePath) { mutableStateOf(false) }
     var nativeSpeedSupported by remember(probe.sourceFile.absolutePath) { mutableStateOf(true) }
 
     val isFullClipLoop = trimStartMs == 0L && trimEndMs >= probe.totalDurationMs - 40L
@@ -409,6 +447,7 @@ private fun LiveVideoFramingPreviewBox(
     val latestTrimEnd by rememberUpdatedState(trimEndMs)
     val latestIsFullClipLoop by rememberUpdatedState(isFullClipLoop)
     val latestSpeed by rememberUpdatedState(speedMultiplier)
+    val latestUnmuteVideoAudio by rememberUpdatedState(unmuteVideoAudio)
     val latestNativeSpeedSupported by rememberUpdatedState(nativeSpeedSupported)
     val latestTransform by rememberUpdatedState(transform)
 
@@ -471,14 +510,29 @@ private fun LiveVideoFramingPreviewBox(
         }
     }
 
+    LaunchedEffect(unmuteVideoAudio, isPrepared) {
+        val player = mediaPlayer ?: return@LaunchedEffect
+        if (!isPrepared) return@LaunchedEffect
+        val vol = if (unmuteVideoAudio) 1f else 0f
+        runCatching { player.setVolume(vol, vol) }
+        if (unmuteVideoAudio != appliedAudioEnabled && abs(latestSpeed - 1f) >= 0.001f) {
+            val ok = applyMediaPlayerSpeed(player, latestSpeed, unmuteVideoAudio)
+            nativeSpeedSupported = ok
+            appliedAudioEnabled = unmuteVideoAudio
+        } else {
+            appliedAudioEnabled = unmuteVideoAudio
+        }
+    }
+
     LaunchedEffect(speedMultiplier, isPrepared) {
         val player = mediaPlayer ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect
         if (abs(speedMultiplier - appliedSpeed) < 0.001f && nativeSpeedSupported) return@LaunchedEffect
         delay(60)
-        val ok = applyMediaPlayerSpeed(player, speedMultiplier)
+        val ok = applyMediaPlayerSpeed(player, speedMultiplier, latestUnmuteVideoAudio)
         nativeSpeedSupported = ok
         appliedSpeed = speedMultiplier
+        appliedAudioEnabled = latestUnmuteVideoAudio
         if (ok) {
             runCatching {
                 if (!player.isPlaying) player.start()
@@ -520,7 +574,8 @@ private fun LiveVideoFramingPreviewBox(
                             runCatching {
                                 mp.setDataSource(probe.sourceFile.absolutePath)
                                 mp.setSurface(surf)
-                                mp.setVolume(0f, 0f)
+                                val initialVol = if (latestUnmuteVideoAudio) 1f else 0f
+                                mp.setVolume(initialVol, initialVol)
                                 mp.isLooping = latestIsFullClipLoop
                                 mp.setOnCompletionListener { completed ->
                                     if (!latestIsFullClipLoop) {
@@ -550,12 +605,13 @@ private fun LiveVideoFramingPreviewBox(
                                     }
                                     prepared.start()
                                     val speedOk = if (abs(latestSpeed - 1f) >= 0.001f) {
-                                        applyMediaPlayerSpeed(prepared, latestSpeed)
+                                        applyMediaPlayerSpeed(prepared, latestSpeed, latestUnmuteVideoAudio)
                                     } else {
                                         true
                                     }
                                     nativeSpeedSupported = speedOk
                                     appliedSpeed = latestSpeed
+                                    appliedAudioEnabled = latestUnmuteVideoAudio
                                     isPrepared = true
                                 }
                                 mp.prepareAsync()
@@ -596,7 +652,22 @@ private fun LiveVideoFramingPreviewBox(
     }
 }
 
-private fun applyMediaPlayerSpeed(player: MediaPlayer, speed: Float): Boolean {
+private fun applyMediaPlayerSpeed(
+    player: MediaPlayer,
+    speed: Float,
+    unmuteAudio: Boolean,
+): Boolean {
+    if (unmuteAudio) {
+        val withProportionalAudio = runCatching {
+            player.playbackParams = PlaybackParams()
+                .setSpeed(speed)
+                .setPitch(speed)
+                .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_DEFAULT)
+            abs(player.playbackParams.speed - speed) < 0.08f
+        }.getOrDefault(false)
+        if (withProportionalAudio) return true
+    }
+
     val withMuteFallback = runCatching {
         player.playbackParams = PlaybackParams()
             .setSpeed(speed)

@@ -44,6 +44,7 @@ data class AnimatedSourceProbe(
     val previewBitmap: Bitmap,
     val inspectedWebp: InspectedImageInfo? = null,
     val contentBounds: OpaqueContentBounds? = null,
+    val hasAudioTrack: Boolean = false,
 ) {
     /**
      * Indica si la entrada ya es un WebP animado que cumple íntegramente los requisitos de WhatsApp
@@ -292,6 +293,7 @@ object AnimatedFrameExtractor {
 
             val rawPreview = extractScaledVideoFrame(retriever, 0L, MAX_PREVIEW_DIM)
                 ?: error("No se pudo extraer ningún frame del vídeo seleccionado.")
+            val hasAudioTrack = AudioTrackExtractor.hasAudioTrack(file)
 
             return AnimatedSourceProbe(
                 sourceFile = file,
@@ -301,6 +303,7 @@ object AnimatedFrameExtractor {
                 totalDurationMs = durationMs,
                 frameDurationsMs = emptyList(),
                 previewBitmap = rawPreview,
+                hasAudioTrack = hasAudioTrack,
             )
         } finally {
             runCatching { retriever.release() }

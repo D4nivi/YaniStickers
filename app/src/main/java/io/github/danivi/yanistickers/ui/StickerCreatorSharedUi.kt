@@ -2,6 +2,7 @@ package io.github.danivi.yanistickers.ui
 
 import android.graphics.Bitmap
 import android.graphics.Paint
+import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -16,24 +17,36 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -60,12 +73,16 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.danivi.yanistickers.R
 import io.github.danivi.yanistickers.data.FramingMode
 import io.github.danivi.yanistickers.data.FramingSnapGuides
+import io.github.danivi.yanistickers.data.ProbedAudioSource
 import io.github.danivi.yanistickers.data.StaticStickerEncoder
 import io.github.danivi.yanistickers.data.StickerFramingTransform
+import io.github.danivi.yanistickers.validation.PackValidator
+import java.io.File
 import kotlin.math.abs
 
 /**
@@ -413,6 +430,330 @@ fun AdvancedStickerMetadataCard(
                         bottom = 16.dp,
                     ),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Origen de audio opcional elegido durante la creación de un sticker estático o animado.
+ */
+sealed interface StickerAudioSelection {
+    data object None : StickerAudioSelection
+    data object VideoTrack : StickerAudioSelection
+    data class ExternalFile(val probe: ProbedAudioSource) : StickerAudioSelection
+}
+
+/**
+ * Tarjeta colapsable "Audio" (situada encima de "Avanzado" en modo creación) para adjuntar un
+ * archivo de audio externo o habilitar la pista de audio del vídeo, previsualizarlo y mostrar
+ * avisos de recorte automático.
+ */
+@Composable
+fun StickerAudioCard(
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    selection: StickerAudioSelection,
+    isProbingAudio: Boolean,
+    maxDurationMs: Long,
+    isAnimatedSticker: Boolean,
+    enabled: Boolean,
+    hasVideoAudioTrack: Boolean = false,
+    onToggleVideoAudio: ((Boolean) -> Unit)? = null,
+    onPickExternalAudio: () -> Unit,
+    onClearAudio: () -> Unit,
+    onPreviewPlayingChanged: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val externalProbe = (selection as? StickerAudioSelection.ExternalFile)?.probe
+    val safeMaxMs = maxDurationMs.coerceIn(1L, PackValidator.MAX_SOUND_DURATION_MS)
+    val willTrimExternal = externalProbe != null && externalProbe.durationMs > safeMaxMs
+
+    var isPreviewPlaying by remember(externalProbe?.sourceFile?.absolutePath) { mutableStateOf(false) }
+    var previewPlayer by remember(externalProbe?.sourceFile?.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopPreview() {
+        runCatching {
+            previewPlayer?.stop()
+            previewPlayer?.release()
+        }
+        previewPlayer = null
+        if (isPreviewPlaying) {
+            isPreviewPlaying = false
+            onPreviewPlayingChanged(false)
+        }
+    }
+
+    fun startPreview(file: File) {
+        stopPreview()
+        val player = MediaPlayer()
+        val started = runCatching {
+            player.setDataSource(file.absolutePath)
+            player.setOnCompletionListener {
+                runCatching { it.release() }
+                if (previewPlayer === it) {
+                    previewPlayer = null
+                }
+                isPreviewPlaying = false
+                onPreviewPlayingChanged(false)
+            }
+            player.setOnErrorListener { mp, _, _ ->
+                runCatching { mp.release() }
+                if (previewPlayer === mp) {
+                    previewPlayer = null
+                }
+                isPreviewPlaying = false
+                onPreviewPlayingChanged(false)
+                true
+            }
+            player.prepare()
+            player.start()
+            true
+        }.getOrDefault(false)
+        if (started) {
+            previewPlayer = player
+            isPreviewPlaying = true
+            onPreviewPlayingChanged(true)
+        } else {
+            runCatching { player.release() }
+        }
+    }
+
+    DisposableEffect(externalProbe?.sourceFile?.absolutePath) {
+        onDispose {
+            runCatching { previewPlayer?.release() }
+            previewPlayer = null
+            if (isPreviewPlaying) {
+                isPreviewPlaying = false
+                onPreviewPlayingChanged(false)
+            }
+        }
+    }
+
+    LaunchedEffect(enabled) {
+        if (!enabled && isPreviewPlaying) {
+            stopPreview()
+        }
+    }
+
+    val summaryLabel = when (selection) {
+        StickerAudioSelection.None -> null
+        StickerAudioSelection.VideoTrack -> "Audio del vídeo"
+        is StickerAudioSelection.ExternalFile -> selection.probe.displayName
+    }
+
+    Card(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                        contentDescription = null,
+                        tint = if (selection != StickerAudioSelection.None) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.creator_audio),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (summaryLabel != null) {
+                        Text(
+                            text = "• $summaryLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) {
+                        Icons.Outlined.ExpandLess
+                    } else {
+                        Icons.Outlined.ExpandMore
+                    },
+                    contentDescription = if (expanded) "Ocultar audio" else "Mostrar audio",
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (hasVideoAudioTrack && onToggleVideoAudio != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.audio_use_video_track),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "Se sincronizará con el recorte y velocidad del vídeo al guardar.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = selection is StickerAudioSelection.VideoTrack,
+                                onCheckedChange = { checked ->
+                                    stopPreview()
+                                    onToggleVideoAudio(checked)
+                                },
+                                enabled = enabled && !isProbingAudio,
+                            )
+                        }
+                    }
+
+                    if (isProbingAudio) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                text = "Analizando archivo de audio...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (externalProbe != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AudioFile,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = externalProbe.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${PackValidator.formatSeconds(externalProbe.durationMs)} • ${
+                                        PackValidator.formatKb(externalProbe.fileSizeBytes)
+                                    }",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (isPreviewPlaying) {
+                                        stopPreview()
+                                    } else {
+                                        startPreview(externalProbe.sourceFile)
+                                    }
+                                },
+                                enabled = enabled && !isProbingAudio,
+                            ) {
+                                Icon(
+                                    imageVector = if (isPreviewPlaying) {
+                                        Icons.Outlined.Stop
+                                    } else {
+                                        Icons.Outlined.PlayArrow
+                                    },
+                                    contentDescription = stringResource(
+                                        if (isPreviewPlaying) {
+                                            R.string.audio_preview_stop
+                                        } else {
+                                            R.string.audio_preview_play
+                                        },
+                                    ),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    stopPreview()
+                                    onClearAudio()
+                                },
+                                enabled = enabled && !isProbingAudio,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.action_remove_audio),
+                                )
+                            }
+                        }
+
+                        if (willTrimExternal) {
+                            val warningText = if (isAnimatedSticker) {
+                                "El audio dura ${PackValidator.formatSeconds(externalProbe.durationMs)} y se " +
+                                    "recortará automáticamente a ${PackValidator.formatSeconds(safeMaxMs)} " +
+                                    "para ajustarse a la duración del sticker."
+                            } else {
+                                "El audio dura ${PackValidator.formatSeconds(externalProbe.durationMs)} y se " +
+                                    "recortará automáticamente a ${PackValidator.formatSeconds(safeMaxMs)} al guardar."
+                            }
+                            Text(
+                                text = warningText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            stopPreview()
+                            onPickExternalAudio()
+                        },
+                        enabled = enabled && !isProbingAudio,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AudioFile,
+                            contentDescription = null,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            stringResource(
+                                if (externalProbe != null) {
+                                    R.string.action_change_audio
+                                } else {
+                                    R.string.action_pick_audio
+                                },
+                            ),
+                        )
+                    }
+                }
             }
         }
     }

@@ -38,6 +38,7 @@ object PackJsonParser {
                         emojis = emojis,
                         accessibilityText = item.optString("accessibilityText", ""),
                         name = item.optString("name", ""),
+                        soundFile = item.optString("soundFile", ""),
                     ),
                 )
             }
@@ -77,6 +78,9 @@ object PackJsonParser {
             if (sticker.name.isNotEmpty()) {
                 itemObj.put("name", sticker.name)
             }
+            if (sticker.soundFile.isNotEmpty()) {
+                itemObj.put("soundFile", sticker.soundFile)
+            }
             stickersArray.put(itemObj)
         }
 
@@ -104,6 +108,18 @@ object PackJsonParser {
      */
     fun extractStickerAssetName(storedFile: String): String? {
         val normalized = storedFile.removePrefix("stickers/")
+        return if (isSafeSingleFileName(normalized)) normalized else null
+    }
+
+    /**
+     * Convierte una ruta relativa de sonido (p. ej. `stickers/snd_abc.opus`) en el nombre base
+     * seguro `.opus` (en minúsculas y `≤ 128` caracteres) exigido por WhatsApp.
+     */
+    fun extractStickerSoundAssetName(storedSoundFile: String): String? {
+        if (storedSoundFile.isEmpty()) return null
+        val normalized = storedSoundFile.removePrefix("stickers/")
+        if (normalized.length > MAX_IDENTIFIER_LENGTH) return null
+        if (!normalized.endsWith(".opus")) return null
         return if (isSafeSingleFileName(normalized)) normalized else null
     }
 

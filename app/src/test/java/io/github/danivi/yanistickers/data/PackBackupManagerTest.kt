@@ -285,6 +285,67 @@ class PackBackupManagerTest {
         )
     }
 
+    @Test
+    fun exportAndImport_preservesStickerSoundsAndRejectsMissingSoundInZip() {
+        val sourceStore = LocalPackStore(tempFolder.newFolder("sound_backup_src"))
+        val pack = sourceStore.createPack(name = "Con Sonido", publisher = "Yani", animated = false)
+        val webp = TestImageBuilders.staticVp8lWebp(512, 512)
+        val opus = io.github.danivi.yanistickers.validation.TestOpusBuilders.validOggOpus(durationMs = 1_500L)
+
+        val added = sourceStore.addSticker(pack.identifier, webp, listOf("🔊"), soundBytes = opus)!!
+        sourceStore.addSticker(pack.identifier, webp, listOf("😀"))
+        sourceStore.addSticker(pack.identifier, webp, listOf("🎉"))
+        val soundAsset = PackJsonParser.extractStickerSoundAssetName(added.stickers[0].soundFile)!!
+
+        val zipOut = ByteArrayOutputStream()
+        PackBackupManager.exportToZip(sourceStore, zipOut)
+        val zipBytes = zipOut.toByteArray()
+        assertTrue("${pack.identifier}/stickers/$soundAsset" in readZipEntryNames(zipBytes))
+
+        val targetStore = LocalPackStore(tempFolder.newFolder("sound_backup_dst"))
+        val staged = PackBackupManager.stageBackup(
+            store = targetStore,
+            inputStream = ByteArrayInputStream(zipBytes),
+            stagingRootDir = File(tempFolder.root, "sound_backup_stage"),
+        )
+        assertTrue(staged.entries.single().validation.isValid)
+        val summary = PackBackupManager.commitStagedBackup(targetStore, staged, emptyMap())
+        val imported = summary.results.single().pack
+        assertEquals(added.stickers[0].soundFile, imported.stickers[0].soundFile)
+        val importedSoundFile = targetStore.resolveAssetFile(imported.identifier, soundAsset)
+        assertNotNull(importedSoundFile)
+        assertTrue(importedSoundFile!!.readBytes().contentEquals(opus))
+
+        // Un .zip al que le falte el archivo .opus referenciado debe fallar en staging
+        val missingSoundManifest = PackBackupManager.manifestToJson(
+            BackupManifest(1, listOf("p_sound"), "2026-12-24T12:00:00Z"),
+        )
+        val packJsonMissingSound = PackJsonParser.toJson(
+            StickerPack(
+                schemaVersion = 1,
+                identifier = "p_sound",
+                name = "Roto",
+                publisher = "Yani",
+                animated = false,
+                imageDataVersion = "1",
+                trayImageFile = "tray.png",
+                stickers = listOf(StickerItem("stickers/s1.webp", listOf("🔊"), soundFile = "stickers/falta.opus")),
+                createdAt = "2026-12-24T12:00:00Z",
+                updatedAt = "2026-12-24T12:00:00Z",
+            ),
+        )
+        assertStageFails(
+            targetStore,
+            buildCustomZip(
+                "manifest.json" to missingSoundManifest.toByteArray(),
+                "p_sound/pack.json" to packJsonMissingSound.toByteArray(),
+                "p_sound/tray.png" to TestImageBuilders.png(96, 96),
+                "p_sound/stickers/s1.webp" to webp,
+            ),
+            "missing_sound",
+        )
+    }
+
     private fun assertStageFails(store: LocalPackStore, zipBytes: ByteArray, label: String) {
         val stagingDir = File(tempFolder.root, "stage_fail_$label")
         try {

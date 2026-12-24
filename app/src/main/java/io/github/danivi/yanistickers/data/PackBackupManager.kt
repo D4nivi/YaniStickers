@@ -72,6 +72,9 @@ object PackBackupManager {
             for ((assetName, file) in prepared.stickerFiles) {
                 writeFileEntry(zos, "$id/${LocalPackStore.STICKERS_DIR_NAME}/$assetName", file)
             }
+            for ((soundAssetName, file) in prepared.soundFiles) {
+                writeFileEntry(zos, "$id/${LocalPackStore.STICKERS_DIR_NAME}/$soundAssetName", file)
+            }
         }
 
         zos.finish()
@@ -276,6 +279,14 @@ object PackBackupManager {
             if (stickerFile == null || !stickerFile.isFile) {
                 throw BackupException("Falta el archivo de sticker '$assetName' en '$packId'.")
             }
+            if (sticker.soundFile.isNotEmpty()) {
+                val soundAssetName = PackJsonParser.extractStickerSoundAssetName(sticker.soundFile)
+                    ?: throw BackupException("Ruta de sonido inválida en '$packId': '${sticker.soundFile}'.")
+                val soundFile = resolveStagingPath(packDir, "${LocalPackStore.STICKERS_DIR_NAME}/$soundAssetName")
+                if (soundFile == null || !soundFile.isFile) {
+                    throw BackupException("Falta el archivo de sonido '$soundAssetName' en '$packId'.")
+                }
+            }
         }
 
         val validation = PackValidator.validate(pack = pack, packDir = packDir)
@@ -389,20 +400,33 @@ object PackBackupManager {
             ?: throw BackupException("Falta el icono de bandeja del pack '${pack.name}'.")
 
         val stickerFiles = linkedMapOf<String, File>()
+        val soundFiles = linkedMapOf<String, File>()
         for (sticker in pack.stickers) {
             val assetName = PackJsonParser.extractStickerAssetName(sticker.file)
                 ?: throw BackupException("Ruta de sticker inválida en '${pack.name}': '${sticker.file}'.")
-            if (assetName in stickerFiles) continue
-            val stickerFile = resolveStagingPath(loaded.directory, "${LocalPackStore.STICKERS_DIR_NAME}/$assetName")
-                ?.takeIf { it.isFile }
-                ?: throw BackupException("Falta el sticker '$assetName' del pack '${pack.name}'.")
-            stickerFiles[assetName] = stickerFile
+            if (assetName !in stickerFiles) {
+                val stickerFile = resolveStagingPath(loaded.directory, "${LocalPackStore.STICKERS_DIR_NAME}/$assetName")
+                    ?.takeIf { it.isFile }
+                    ?: throw BackupException("Falta el sticker '$assetName' del pack '${pack.name}'.")
+                stickerFiles[assetName] = stickerFile
+            }
+            if (sticker.soundFile.isNotEmpty()) {
+                val soundAssetName = PackJsonParser.extractStickerSoundAssetName(sticker.soundFile)
+                    ?: throw BackupException("Ruta de sonido inválida en '${pack.name}': '${sticker.soundFile}'.")
+                if (soundAssetName !in soundFiles) {
+                    val soundFile = resolveStagingPath(loaded.directory, "${LocalPackStore.STICKERS_DIR_NAME}/$soundAssetName")
+                        ?.takeIf { it.isFile }
+                        ?: throw BackupException("Falta el archivo de sonido '$soundAssetName' del pack '${pack.name}'.")
+                    soundFiles[soundAssetName] = soundFile
+                }
+            }
         }
 
         return PreparedPackExport(
             pack = pack,
             trayFile = trayFile,
             stickerFiles = stickerFiles,
+            soundFiles = soundFiles,
         )
     }
 
@@ -424,5 +448,6 @@ object PackBackupManager {
         val pack: StickerPack,
         val trayFile: File,
         val stickerFiles: Map<String, File>,
+        val soundFiles: Map<String, File>,
     )
 }

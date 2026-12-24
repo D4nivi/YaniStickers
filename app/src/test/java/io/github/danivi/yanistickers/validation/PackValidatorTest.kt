@@ -183,6 +183,52 @@ class PackValidatorTest {
         assertTrue(heavyTrayReport.trayIssues.any { it.message.contains("50 KB") })
     }
 
+    @Test
+    fun validate_supportsOptionalOpusSoundsAndRejectsInvalidSoundsAllOrNothing() {
+        val packDir = tempFolder.newFolder("sound_checks")
+        writeFile(packDir, "tray.png", TestImageBuilders.png(96, 96))
+        (1..3).forEach { idx ->
+            writeFile(packDir, "stickers/s$idx.webp", TestImageBuilders.staticVp8lWebp(512, 512))
+        }
+        writeFile(packDir, "stickers/snd_ok.opus", TestOpusBuilders.validOggOpus(durationMs = 2_400L))
+
+        // Pack mixto válido: 1 sticker con sonido .opus válido y 2 sin sonido
+        val validMixedPack = basePack(
+            identifier = "sound_checks",
+            animated = false,
+            stickers = listOf(
+                StickerItem("stickers/s1.webp", listOf("🔊"), soundFile = "stickers/snd_ok.opus"),
+                StickerItem("stickers/s2.webp", listOf("😀")),
+                StickerItem("stickers/s3.webp", listOf("🎉")),
+            ),
+        )
+        val okReport = PackValidator.validate(validMixedPack, packDir)
+        assertTrue(okReport.isValid)
+        assertEquals(2_400L, okReport.stickerReports[0].soundInfo?.durationMs)
+
+        // Sonido > 10 s, sonido con huecos de granule-position y archivo ausente -> pack rechazado
+        writeFile(packDir, "stickers/snd_long.opus", TestOpusBuilders.validOggOpus(durationMs = 10_500L))
+        writeFile(
+            packDir,
+            "stickers/snd_gap.opus",
+            TestOpusBuilders.validOggOpus(durationMs = 2_000L, injectGranuleGapOnPage = 3),
+        )
+        val invalidSoundPack = basePack(
+            identifier = "sound_checks",
+            animated = false,
+            stickers = listOf(
+                StickerItem("stickers/s1.webp", listOf("🔊"), soundFile = "stickers/snd_long.opus"),
+                StickerItem("stickers/s2.webp", listOf("😀"), soundFile = "stickers/snd_gap.opus"),
+                StickerItem("stickers/s3.webp", listOf("🎉"), soundFile = "stickers/snd_missing.opus"),
+            ),
+        )
+        val badReport = PackValidator.validate(invalidSoundPack, packDir)
+        assertFalse(badReport.isValid)
+        assertTrue(badReport.stickerReports[0].errors.any { it.message.contains("10 s") })
+        assertTrue(badReport.stickerReports[1].errors.any { it.message.contains("huecos") })
+        assertTrue(badReport.stickerReports[2].errors.any { it.message.contains("No se encontró") })
+    }
+
     private fun basePack(
         identifier: String,
         animated: Boolean,

@@ -75,7 +75,11 @@ class LocalPackStore(
         val relativePath = when {
             assetFileName == pack.trayImageFile -> pack.trayImageFile
             pack.stickers.any { PackJsonParser.extractStickerAssetName(it.file) == assetFileName } ->
-                "stickers/$assetFileName"
+                "$STICKERS_DIR_NAME/$assetFileName"
+            pack.stickers.any {
+                it.soundFile.isNotEmpty() &&
+                    PackJsonParser.extractStickerSoundAssetName(it.soundFile) == assetFileName
+            } -> "$STICKERS_DIR_NAME/$assetFileName"
             else -> return null
         }
 
@@ -195,6 +199,7 @@ class LocalPackStore(
         emojis: List<String>,
         accessibilityText: String = "",
         name: String = "",
+        soundBytes: ByteArray? = null,
     ): StickerPack? = synchronized(STORE_LOCK) {
         val loaded = findLoadedPack(identifier) ?: return null
         require(loaded.pack.stickers.size < MAX_STICKERS_PER_PACK) {
@@ -202,12 +207,18 @@ class LocalPackStore(
         }
         val cleanEmojis = cleanAndRequireEmojis(emojis)
         val relativeStickerPath = writeNewStickerFile(loaded.directory, webpBytes)
+        val relativeSoundPath = if (soundBytes != null && soundBytes.isNotEmpty()) {
+            writeNewSoundFile(loaded.directory, soundBytes)
+        } else {
+            ""
+        }
 
         val updatedStickers = loaded.pack.stickers + StickerItem(
             file = relativeStickerPath,
             emojis = cleanEmojis,
             accessibilityText = accessibilityText.trim(),
             name = name.trim(),
+            soundFile = relativeSoundPath,
         )
 
         var trayFileName = loaded.pack.trayImageFile
@@ -250,6 +261,8 @@ class LocalPackStore(
         emojis: List<String>,
         accessibilityText: String = "",
         name: String = "",
+        soundBytes: ByteArray? = null,
+        preserveExistingSound: Boolean = true,
     ): StickerPack? = synchronized(STORE_LOCK) {
         val loaded = findLoadedPack(identifier) ?: return null
         if (stickerIndex !in loaded.pack.stickers.indices) return null
@@ -258,17 +271,26 @@ class LocalPackStore(
         val relativeStickerPath = writeNewStickerFile(loaded.directory, webpBytes)
 
         val previousItem = loaded.pack.stickers[stickerIndex]
+        val nextSoundFile = when {
+            soundBytes != null && soundBytes.isNotEmpty() -> writeNewSoundFile(loaded.directory, soundBytes)
+            preserveExistingSound -> previousItem.soundFile
+            else -> ""
+        }
         val updatedStickers = loaded.pack.stickers.toMutableList().apply {
             this[stickerIndex] = StickerItem(
                 file = relativeStickerPath,
                 emojis = cleanEmojis,
                 accessibilityText = accessibilityText.trim(),
                 name = name.trim(),
+                soundFile = nextSoundFile,
             )
         }
         val updated = loaded.pack.withNextEditVersion(stickers = updatedStickers)
         writePackJsonAtomically(loaded.directory, updated)
         deleteStickerFileIfUnreferenced(loaded.directory, previousItem.file, updatedStickers)
+        if (previousItem.soundFile.isNotEmpty() && previousItem.soundFile != nextSoundFile) {
+            deleteSoundFileIfUnreferenced(loaded.directory, previousItem.soundFile, updatedStickers)
+        }
         updated
     }
 
@@ -371,6 +393,9 @@ class LocalPackStore(
         val updated = loaded.pack.withNextEditVersion(stickers = remaining)
         writePackJsonAtomically(loaded.directory, updated)
         deleteStickerFileIfUnreferenced(loaded.directory, removed.file, remaining)
+        if (removed.soundFile.isNotEmpty()) {
+            deleteSoundFileIfUnreferenced(loaded.directory, removed.soundFile, remaining)
+        }
         updated
     }
 
@@ -503,18 +528,33 @@ class LocalPackStore(
         sourceTray.copyTo(destTray, overwrite = true)
 
         val seenStickers = mutableSetOf<String>()
+        val seenSounds = mutableSetOf<String>()
         for (sticker in pack.stickers) {
             val assetName = PackJsonParser.extractStickerAssetName(sticker.file)
                 ?: throw IllegalArgumentException("Ruta de sticker inválida: '${sticker.file}'.")
-            if (!seenStickers.add(assetName)) continue
-
-            val sourceSticker = resolveInside(stagedDir, "$STICKERS_DIR_NAME/$assetName")
-            require(sourceSticker != null && sourceSticker.isFile) {
-                "Falta el archivo de sticker '$assetName' en el paquete."
+            if (seenStickers.add(assetName)) {
+                val sourceSticker = resolveInside(stagedDir, "$STICKERS_DIR_NAME/$assetName")
+                require(sourceSticker != null && sourceSticker.isFile) {
+                    "Falta el archivo de sticker '$assetName' en el paquete."
+                }
+                val destSticker = resolveInside(destDir, "$STICKERS_DIR_NAME/$assetName")
+                    ?: error("Ruta de destino inválida para '$assetName'.")
+                sourceSticker.copyTo(destSticker, overwrite = true)
             }
-            val destSticker = resolveInside(destDir, "$STICKERS_DIR_NAME/$assetName")
-                ?: error("Ruta de destino inválida para '$assetName'.")
-            sourceSticker.copyTo(destSticker, overwrite = true)
+
+            if (sticker.soundFile.isNotEmpty()) {
+                val soundAssetName = PackJsonParser.extractStickerSoundAssetName(sticker.soundFile)
+                    ?: throw IllegalArgumentException("Ruta de sonido inválida: '${sticker.soundFile}'.")
+                if (seenSounds.add(soundAssetName)) {
+                    val sourceSound = resolveInside(stagedDir, "$STICKERS_DIR_NAME/$soundAssetName")
+                    require(sourceSound != null && sourceSound.isFile) {
+                        "Falta el archivo de sonido '$soundAssetName' en el paquete."
+                    }
+                    val destSound = resolveInside(destDir, "$STICKERS_DIR_NAME/$soundAssetName")
+                        ?: error("Ruta de destino inválida para '$soundAssetName'.")
+                    sourceSound.copyTo(destSound, overwrite = true)
+                }
+            }
         }
     }
 
@@ -576,6 +616,27 @@ class LocalPackStore(
         return relativePath
     }
 
+    private fun writeNewSoundFile(packDir: File, opusBytes: ByteArray): String {
+        require(opusBytes.isNotEmpty()) {
+            "El archivo de sonido no puede estar vacío."
+        }
+        val stickersDir = File(packDir, STICKERS_DIR_NAME)
+        check(stickersDir.mkdirs() || stickersDir.isDirectory) {
+            "No se pudo crear la carpeta de stickers."
+        }
+        var fileName: String
+        do {
+            val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+            fileName = "snd_$suffix.opus"
+        } while (File(stickersDir, fileName).exists())
+
+        val relativePath = "$STICKERS_DIR_NAME/$fileName"
+        val targetFile = resolveInside(packDir, relativePath)
+            ?: error("Ruta inválida para el sonido '$fileName'.")
+        writeBytesAtomically(targetFile, opusBytes)
+        return relativePath
+    }
+
     private fun deleteStickerFileIfUnreferenced(
         packDir: File,
         storedFile: String,
@@ -583,6 +644,24 @@ class LocalPackStore(
     ) {
         val assetName = PackJsonParser.extractStickerAssetName(storedFile) ?: return
         if (remainingStickers.none { PackJsonParser.extractStickerAssetName(it.file) == assetName }) {
+            val target = resolveInside(packDir, "$STICKERS_DIR_NAME/$assetName")
+            if (target != null && target.isFile) {
+                target.delete()
+            }
+        }
+    }
+
+    private fun deleteSoundFileIfUnreferenced(
+        packDir: File,
+        storedSoundFile: String,
+        remainingStickers: List<StickerItem>,
+    ) {
+        val assetName = PackJsonParser.extractStickerSoundAssetName(storedSoundFile) ?: return
+        if (remainingStickers.none {
+                it.soundFile.isNotEmpty() &&
+                    PackJsonParser.extractStickerSoundAssetName(it.soundFile) == assetName
+            }
+        ) {
             val target = resolveInside(packDir, "$STICKERS_DIR_NAME/$assetName")
             if (target != null && target.isFile) {
                 target.delete()

@@ -44,11 +44,13 @@ object WhatsAppContract {
     const val COL_STICKER_FILE_NAME = "sticker_file_name"
     const val COL_STICKER_EMOJI = "sticker_emoji"
     const val COL_STICKER_ACCESSIBILITY_TEXT = "sticker_accessibility_text"
+    const val COL_STICKER_SOUND_FILE_NAME = "sticker_sound_file_name"
 
     val STICKER_COLUMNS = arrayOf(
         COL_STICKER_FILE_NAME,
         COL_STICKER_EMOJI,
         COL_STICKER_ACCESSIBILITY_TEXT,
+        COL_STICKER_SOUND_FILE_NAME,
     )
 
     const val ACTION_ENABLE_STICKER_PACK = "com.whatsapp.intent.action.ENABLE_STICKER_PACK"

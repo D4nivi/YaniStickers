@@ -8,6 +8,7 @@ data class StickerItem(
     val emojis: List<String>,
     val accessibilityText: String = "",
     val name: String = "",
+    val soundFile: String = "",
 )
 
 /**

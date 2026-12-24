@@ -38,6 +38,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.danivi.yanistickers.R
+import io.github.danivi.yanistickers.validation.PackValidator
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,6 +50,7 @@ fun StaticStickerCreatorScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var launchedInitialPicker by rememberSaveable { mutableStateOf(false) }
+    var showAudio by rememberSaveable { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
 
     val pickerLauncher = rememberLauncherForActivityResult(
@@ -56,6 +58,14 @@ fun StaticStickerCreatorScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.onImageSelected(uri)
+        }
+    }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onAudioSelected(uri)
         }
     }
 
@@ -145,6 +155,22 @@ fun StaticStickerCreatorScreen(
                     changeSourceIcon = Icons.Outlined.AddPhotoAlternate,
                     changeSourceContentDescription = "Cambiar imagen",
                 )
+
+                if (!state.forTray && !state.isEditMode) {
+                    StickerAudioCard(
+                        expanded = showAudio,
+                        onToggleExpanded = { showAudio = !showAudio },
+                        selection = state.audioSelection,
+                        isProbingAudio = state.isProbingAudio,
+                        maxDurationMs = PackValidator.MAX_SOUND_DURATION_MS,
+                        isAnimatedSticker = false,
+                        enabled = !state.isDecoding && !state.isSaving,
+                        onPickExternalAudio = {
+                            audioPickerLauncher.launch(arrayOf("audio/*"))
+                        },
+                        onClearAudio = viewModel::clearAudio,
+                    )
+                }
 
                 if (!state.forTray) {
                     AdvancedStickerMetadataCard(

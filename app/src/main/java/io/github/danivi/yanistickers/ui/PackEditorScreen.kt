@@ -1,6 +1,8 @@
 package io.github.danivi.yanistickers.ui
 
+import android.media.MediaPlayer
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -23,9 +26,11 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -33,7 +38,9 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SentimentSatisfied
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -56,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -447,6 +455,25 @@ private fun StickerGridTileCard(
                 size = null,
                 modifier = Modifier.fillMaxSize(),
             )
+            if (sticker.soundFile != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .background(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                            shape = CircleShape,
+                        )
+                        .padding(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                        contentDescription = "Sticker con sonido",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -460,8 +487,61 @@ private fun StickerDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val title = sticker.item.name.ifBlank { "Sticker #${sticker.index + 1}" }
+    val soundFile = sticker.soundFile
+    var isPlayingSound by remember(soundFile?.absolutePath) { mutableStateOf(false) }
+    var soundPlayer by remember(soundFile?.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopSound() {
+        runCatching {
+            soundPlayer?.stop()
+            soundPlayer?.release()
+        }
+        soundPlayer = null
+        isPlayingSound = false
+    }
+
+    fun playSound() {
+        val target = soundFile ?: return
+        stopSound()
+        val player = MediaPlayer()
+        val started = runCatching {
+            player.setDataSource(target.absolutePath)
+            player.setOnCompletionListener {
+                runCatching { it.release() }
+                if (soundPlayer === it) soundPlayer = null
+                isPlayingSound = false
+            }
+            player.setOnErrorListener { mp, _, _ ->
+                runCatching { mp.release() }
+                if (soundPlayer === mp) soundPlayer = null
+                isPlayingSound = false
+                true
+            }
+            player.prepare()
+            player.start()
+            true
+        }.getOrDefault(false)
+        if (started) {
+            soundPlayer = player
+            isPlayingSound = true
+        } else {
+            runCatching { player.release() }
+        }
+    }
+
+    DisposableEffect(soundFile?.absolutePath) {
+        onDispose {
+            runCatching { soundPlayer?.release() }
+            soundPlayer = null
+            isPlayingSound = false
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            stopSound()
+            onDismiss()
+        },
         title = {
             Text(
                 text = title,
@@ -484,8 +564,30 @@ private fun StickerDetailDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (soundFile != null) {
+                        OutlinedButton(
+                            onClick = {
+                                if (isPlayingSound) stopSound() else playSound()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = if (isPlayingSound) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                stringResource(
+                                    if (isPlayingSound) R.string.audio_preview_stop else R.string.audio_preview_play,
+                                ),
+                            )
+                        }
+                    }
                     OutlinedButton(
-                        onClick = onEdit,
+                        onClick = {
+                            stopSound()
+                            onEdit()
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Outlined.Edit, contentDescription = null)
@@ -493,7 +595,10 @@ private fun StickerDetailDialog(
                         Text(stringResource(R.string.action_edit))
                     }
                     OutlinedButton(
-                        onClick = onSetAsTray,
+                        onClick = {
+                            stopSound()
+                            onSetAsTray()
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(
@@ -504,7 +609,10 @@ private fun StickerDetailDialog(
                         Text(stringResource(R.string.action_set_as_tray))
                     }
                     OutlinedButton(
-                        onClick = onDelete,
+                        onClick = {
+                            stopSound()
+                            onDelete()
+                        },
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.error,
                         ),
@@ -525,7 +633,12 @@ private fun StickerDetailDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = {
+                    stopSound()
+                    onDismiss()
+                },
+            ) {
                 Text("Cerrar")
             }
         },
@@ -679,13 +792,29 @@ private fun StickerEditorRowCard(
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = sticker.item.name.ifBlank { "Sticker #${sticker.index + 1}" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = sticker.item.name.ifBlank { "Sticker #${sticker.index + 1}" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (sticker.soundFile != null) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                                contentDescription = "Sticker con sonido",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .size(16.dp),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (sticker.item.emojis.isEmpty()) {

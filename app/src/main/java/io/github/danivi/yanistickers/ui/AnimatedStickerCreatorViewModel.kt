@@ -10,12 +10,14 @@ import io.github.danivi.yanistickers.data.AnimatedFrameExtractor
 import io.github.danivi.yanistickers.data.AnimatedSourceKind
 import io.github.danivi.yanistickers.data.AnimatedSourceProbe
 import io.github.danivi.yanistickers.data.AnimatedStickerEncoder
+import io.github.danivi.yanistickers.data.AudioTrackExtractor
 import io.github.danivi.yanistickers.data.FrameSamplingPlanner
 import io.github.danivi.yanistickers.data.FramingMode
 import io.github.danivi.yanistickers.data.FramingSnapGuides
 import io.github.danivi.yanistickers.data.LocalPackStore
 import io.github.danivi.yanistickers.data.PackJsonParser
 import io.github.danivi.yanistickers.data.StaticStickerEncoder
+import io.github.danivi.yanistickers.data.StickerAudioEncoder
 import io.github.danivi.yanistickers.data.StickerFramingSnap
 import io.github.danivi.yanistickers.data.StickerFramingTransform
 import io.github.danivi.yanistickers.data.StickerItem
@@ -53,11 +55,19 @@ data class AnimatedStickerCreatorUiState(
     val nameInput: String = "",
     val emojisInput: String = "🎬",
     val accessibilityInput: String = "",
+    val isProbingAudio: Boolean = false,
+    val audioSelection: StickerAudioSelection = StickerAudioSelection.None,
     val saved: Boolean = false,
     val message: String? = null,
 ) {
     val isVideoSource: Boolean
         get() = probe?.kind == AnimatedSourceKind.VIDEO
+
+    val hasVideoAudioTrack: Boolean
+        get() = isVideoSource && probe?.hasAudioTrack == true
+
+    val isVideoAudioEnabled: Boolean
+        get() = !isEditMode && hasVideoAudioTrack && audioSelection is StickerAudioSelection.VideoTrack
 
     val maxSourceTrimSpanMs: Long
         get() = FrameSamplingPlanner.maxSourceDurationForSpeed(speedMultiplier)
@@ -100,7 +110,7 @@ data class AnimatedStickerCreatorUiState(
 
     val canSave: Boolean
         get() {
-            if (isProbing || isSaving || probe == null) {
+            if (isProbing || isProbingAudio || isSaving || probe == null) {
                 return false
             }
             val emojis = PackJsonParser.splitEmojisGraphemes(emojisInput)
@@ -128,6 +138,7 @@ class AnimatedStickerCreatorViewModel(
 
     private var sessionDir: File = AnimatedFrameExtractor.createSessionTempDir(application)
     private var loadSessionJob: Job? = null
+    private var audioProbeJob: Job? = null
     private var saveJob: Job? = null
     private var currentSessionId: Long = -1L
     private var rawTransform: StickerFramingTransform = StickerFramingTransform()
@@ -136,6 +147,7 @@ class AnimatedStickerCreatorViewModel(
         if (currentSessionId == sessionId) return
         currentSessionId = sessionId
         loadSessionJob?.cancel()
+        audioProbeJob?.cancel()
         saveJob?.cancel()
         releaseProbeAndTempFiles(createFreshDir = true)
         rawTransform = StickerFramingTransform()
@@ -249,8 +261,13 @@ class AnimatedStickerCreatorViewModel(
                 }
                 val initialEnd = min(newProbe.totalDurationMs, PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS)
                 rawTransform = StickerFramingTransform(mode = FramingMode.FIT)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    val nextAudio = if (state.audioSelection is StickerAudioSelection.VideoTrack) {
+                        StickerAudioSelection.None
+                    } else {
+                        state.audioSelection
+                    }
+                    state.copy(
                         isProbing = false,
                         probe = newProbe,
                         hasReplacedSource = true,
@@ -260,6 +277,7 @@ class AnimatedStickerCreatorViewModel(
                         trimStartMs = 0L,
                         trimEndMs = initialEnd,
                         speedMultiplier = FrameSamplingPlanner.DEFAULT_SPEED_MULTIPLIER,
+                        audioSelection = nextAudio,
                     )
                 }
             }.onFailure { error ->
@@ -382,6 +400,60 @@ class AnimatedStickerCreatorViewModel(
         }
     }
 
+    fun setUseVideoAudio(enabled: Boolean) {
+        if (_uiState.value.isEditMode) return
+        if (enabled && !_uiState.value.hasVideoAudioTrack) return
+        audioProbeJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isProbingAudio = false,
+                audioSelection = if (enabled) StickerAudioSelection.VideoTrack else StickerAudioSelection.None,
+            )
+        }
+    }
+
+    fun onAudioSelected(uri: Uri) {
+        if (_uiState.value.isEditMode) return
+        audioProbeJob?.cancel()
+        audioProbeJob = viewModelScope.launch {
+            _uiState.update { it.copy(isProbingAudio = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    AudioTrackExtractor.probeExternalAudio(
+                        context = getApplication(),
+                        uri = uri,
+                        sessionDir = sessionDir,
+                    )
+                }
+            }
+            result.onSuccess { probed ->
+                _uiState.update {
+                    it.copy(
+                        isProbingAudio = false,
+                        audioSelection = StickerAudioSelection.ExternalFile(probed),
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isProbingAudio = false,
+                        message = error.message ?: "No se pudo leer el archivo de audio seleccionado.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAudio() {
+        audioProbeJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isProbingAudio = false,
+                audioSelection = StickerAudioSelection.None,
+            )
+        }
+    }
+
     fun save() {
         val current = _uiState.value
         val probe = current.probe ?: return
@@ -474,14 +546,51 @@ class AnimatedStickerCreatorViewModel(
                         sessionDir = sessionDir,
                         speedMultiplier = current.speedMultiplier,
                         onProgress = { progress, status ->
+                            val maxProgress = if (editIndex == null && current.audioSelection != StickerAudioSelection.None) {
+                                0.90f
+                            } else {
+                                0.96f
+                            }
                             _uiState.update { state ->
                                 state.copy(
-                                    saveProgress = max(state.saveProgress, progress.coerceIn(0f, 0.96f)),
+                                    saveProgress = max(state.saveProgress, (progress * maxProgress).coerceIn(0f, maxProgress)),
                                     saveStatus = status,
                                 )
                             }
                         },
                     )
+                }
+
+                val encodedAudio = if (editIndex == null && current.audioSelection != StickerAudioSelection.None) {
+                    _uiState.update {
+                        it.copy(
+                            saveProgress = max(it.saveProgress, 0.92f),
+                            saveStatus = "Procesando audio...",
+                        )
+                    }
+                    val maxSoundMs = encoded.totalDurationMs.coerceIn(1L, PackValidator.MAX_SOUND_DURATION_MS)
+                    withContext(Dispatchers.Default) {
+                        when (val audio = current.audioSelection) {
+                            StickerAudioSelection.None -> null
+                            StickerAudioSelection.VideoTrack -> {
+                                StickerAudioEncoder.encodeVideoAudio(
+                                    videoFile = probe.sourceFile,
+                                    trimStartMs = current.trimStartMs,
+                                    trimEndMs = current.effectiveTrimEndMs,
+                                    speedMultiplier = current.speedMultiplier,
+                                    maxDurationMs = maxSoundMs,
+                                )
+                            }
+                            is StickerAudioSelection.ExternalFile -> {
+                                StickerAudioEncoder.encodeExternalAudio(
+                                    probe = audio.probe,
+                                    maxDurationMs = maxSoundMs,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    null
                 }
 
                 _uiState.update {
@@ -508,6 +617,7 @@ class AnimatedStickerCreatorViewModel(
                             emojis = emojis,
                             accessibilityText = current.accessibilityInput,
                             name = current.nameInput,
+                            soundBytes = encodedAudio?.bytes,
                         ) ?: error("No se encontró el pack.")
                     }
                 }
@@ -581,6 +691,7 @@ class AnimatedStickerCreatorViewModel(
 
     override fun onCleared() {
         loadSessionJob?.cancel()
+        audioProbeJob?.cancel()
         saveJob?.cancel()
         releaseProbeAndTempFiles(createFreshDir = false)
     }

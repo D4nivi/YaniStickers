@@ -3,7 +3,7 @@
 ## Project
 
 - Single-module Android app (`:app`): Kotlin + Jetpack Compose + Material 3 (Coroutines/Flow, one ViewModel per screen). Package/applicationId: `io.github.danivi.yanistickers`.
-- **Core goal & constraints:** Personal, sideloaded Android app (no Play Store, no iOS, no web) to create, store, export/import, and add static and animated sticker packs to WhatsApp. Core functionality must work 100% offline with no backend server, no Room/SQLite, no `ffmpeg-kit`, and no sound stickers (network is only used optionally for in-app self-updates via GitHub Releases). Never commit or delete `.personal/` (gitignored personal notes/assets).
+- **Core goal & constraints:** Personal, sideloaded Android app (no Play Store, no iOS, no web) to create, store, export/import, and add static and animated sticker packs (including optional sound stickers, now officially supported by WhatsApp) to WhatsApp. Core functionality must work 100% offline with no backend server, no Room/SQLite, and no `ffmpeg-kit` (network is only used optionally for in-app self-updates via GitHub Releases). Never commit or delete `.personal/` (gitignored personal notes/assets).
 - **Conventions:**
   - Keep code simple: no unnecessary dependencies.
   - Write code comments, UI copy, and commit messages in Spanish (code identifiers/symbols remain in English).
@@ -30,6 +30,42 @@
 - **UI/UX conventions:**
   - Validation is **transparent**: no "Válido" badges or dedicated Validation screen; only show concise inline error(s) when invalid and keep "Añadir a WhatsApp" disabled.
   - Adding the first sticker to a pack with the default letter icon (`usesDefaultTray = true`) automatically promotes that sticker (frame 0 if animated) to the `96×96` tray icon.
+
+## Next Feature: Sound Stickers (WhatsApp Official Support — Ready to Implement)
+
+- **Availability:** WhatsApp officially added third-party optional sticker sounds in `WhatsApp/stickers` (`main`, Dec 2026, commits `834353f0`–`37df3eba`). Sound stickers are now supported on **WhatsApp Android `≥ 2.26.48.10`** and **WhatsApp iOS `≥ 2.26.48.23`** (older versions ignore the sound column and import the pack silently without audio).
+- **Verified WhatsApp rules & contract (`Android/README.md`, `StickerContentProvider.java`, `StickerPackValidator.java`):**
+  - Each sticker can optionally have **0 or 1 sound** (plays when tapped in chat).
+  - Works in **both static and animated packs**; a pack can mix stickers with and without sound, while still never mixing static and animated stickers in the same pack.
+  - **All-or-nothing pack validation:** if any sound in a pack cannot be read or fails validation, WhatsApp rejects the entire pack.
+  - **Cache refresh:** increment `image_data_version` whenever a sound is added, replaced, or removed (even if the sticker WebP did not change).
+  - **Target format — Ogg Opus (`.opus`) only:** WhatsApp recommends `.opus` for full Android + iOS compatibility (`.m4a` has Android `edts`/edit-list rejection and iOS `< 2.26.49` chat playback bugs; we standardize exclusively on `.opus`).
+    - Signature: `OggS` at byte `0` and `OpusHead` at byte `28` (`≥ 47` bytes); lowercase `.opus` extension matching actual container.
+    - Max size: **`≤ 256 KB`** (`262,144` bytes; lowered from 1 MB on 2026-12-14). Recommended `≤ 100 KB` (10 s mono @ 32 kbps ≈ 40 KB).
+    - Duration: **`> 0 ms` and `≤ 10,000 ms`**, computed as `(lastOggPageGranulePos - preSkip) * 1000 / 48000`.
+    - **No Ogg granule-position timestamp gaps** (strictly continuous pages; required by WhatsApp iOS).
+    - Recommended audio setup: mono, 48 kHz, normalized loudness.
+    - Filename: `1–128` chars, ending in `.opus`, no `/` or `..`.
+  - **`ContentProvider` updates:**
+    - Add optional column `sticker_sound_file_name` (`STICKER_SOUND_FILE_NAME_IN_QUERY`) to `<authority>/stickers/<packId>` (`null` or `""` if no sound).
+    - Serve sound files through the existing `<authority>/stickers_asset/<packId>/<soundFileName>` via `openAssetFile` (no `noCompress` needed since files are served from `filesDir/packs/`).
+    - `getType` returns `audio/ogg` for `.opus` (`audio/mp4` for `.m4a`). `ENABLE_STICKER_PACK` and `WhitelistCheck` do not change.
+- **Creation workflow & UX (creation mode only, `!isEditMode`):**
+  - Add a collapsible **"Audio"** section positioned **above "Avanzado"** in both `StaticStickerCreatorScreen` and `AnimatedStickerCreatorScreen` (shared UI in `StickerCreatorSharedUi`), shown only when creating a new sticker (not in edit mode).
+  - Allows picking an audio file from the device (`OpenDocument` with `audio/*`), previewing it, and removing it.
+  - **Video uploads (animated stickers):**
+    - On `AnimatedFrameExtractor.probeUri` (`probeVideo`), detect `hasAudioTrack: Boolean` without extracting/encoding audio upfront.
+    - Video audio is **disabled by default**; the user must explicitly toggle it on to include it (and may alternatively pick an external audio file from the device).
+    - Live video preview (`MediaPlayer`) remains muted unless the user enables the video's audio.
+    - Extraction happens only on **"Guardar sticker"** from `probe.sourceFile`, applying the selected `[trimStartMs, effectiveTrimEndMs]` window and `speedMultiplier` (resampled proportionally so audio stays synced with the animation).
+  - **Duration trimming & user notice:**
+    - If an external audio is longer than the animated sticker's final duration (or `> 10 s` for static stickers), automatically trim it to fit and display a clear inline warning to the user.
+  - **Passthrough for valid `.opus` files:**
+    - Accept external `.opus` files without re-encoding when they already pass all WhatsApp checks (`OggS`/`OpusHead`, `≤ 256 KB`, `≤ 10 s`, no Ogg granule gaps) and do not need trimming (for animated stickers, audio duration `≤` final animation duration). Convert only when the file is another format or fails/exceeds limits.
+- **Dependencies & audio encoding pipeline (no `ffmpeg-kit`):**
+  - **Decode (Android SDK, 0 new deps):** `MediaExtractor` + `MediaCodec` decoder (handles MP3, M4A/AAC, WAV, FLAC, OGG, and MP4/WebM video audio tracks) → 16-bit PCM → downmix to mono, apply speed scaling (if video audio), resample to 48 kHz, trim to target duration (`≤ 10 s`), and apply light loudness normalization in memory (< 1 MB for 10 s).
+  - **Encode to `.opus` (NDK/CMake, same pattern as `libwebp`):** Vendor **`libopus`** (BSD-3-Clause) under `app/src/main/cpp/third_party/libopus` compiled statically in `app/src/main/cpp/CMakeLists.txt` (`arm64-v8a`, `-O3`) plus a minimal Ogg page writer in C++ (or vendored `libogg`, BSD-3-Clause) exposed via JNI. Encode 20 ms frames (960 samples @ 48 kHz) at 32 kbps (adaptive bitrate fallback if ever `> 256 KB`) with exact `OpusHead` (`preSkip` via `OPUS_GET_LOOKAHEAD`), `OpusTags`, and gap-free `granulePosition`.
+  - **App layers to update:** `PackModels` (`StickerItem.soundFile`), `PackJsonParser`, `LocalPackStore` (persist/delete `stickers/<id>.opus`, orphan cleanup, `imageDataVersion` bump), `PackBackupManager` (include/validate `.opus` in `.zip`), `validation/` (pure-Kotlin Ogg Opus inspector + `PackValidator`), `whatsapp/` (`WhatsAppContract` + `StickerContentProvider`), `cpp/` + `data/` audio extractor/encoder, and creation UI (`StickerCreatorSharedUi`, `StaticStickerCreator*`, `AnimatedStickerCreator*`).
 
 ## Architecture & Data Model
 

@@ -67,7 +67,12 @@ class StickerContentProvider : ContentProvider() {
                 "vnd.android.cursor.dir/vnd.$authority.${WhatsAppContract.STICKERS}"
             CODE_STICKERS_ASSET -> {
                 val fileName = uri.lastPathSegment.orEmpty()
-                if (fileName.endsWith(".png", ignoreCase = true)) "image/png" else "image/webp"
+                when {
+                    fileName.endsWith(".png", ignoreCase = true) -> "image/png"
+                    fileName.endsWith(".opus", ignoreCase = true) -> "audio/ogg"
+                    fileName.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
+                    else -> "image/webp"
+                }
             }
             else -> throw IllegalArgumentException("Unknown URI: $uri")
         }
@@ -136,10 +141,12 @@ class StickerContentProvider : ContentProvider() {
         val cursor = MatrixCursor(WhatsAppContract.STICKER_COLUMNS, stickers.size)
         for (sticker in stickers) {
             val fileName = PackJsonParser.extractStickerAssetName(sticker.file) ?: continue
+            val soundFileName = PackJsonParser.extractStickerSoundAssetName(sticker.soundFile)
             cursor.newRow()
                 .add(fileName)
                 .add(sticker.emojis.joinToString(","))
                 .add(sticker.accessibilityText)
+                .add(soundFileName)
         }
         return cursor.withNotificationUri(uri)
     }

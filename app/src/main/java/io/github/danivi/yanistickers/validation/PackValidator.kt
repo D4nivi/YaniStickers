@@ -31,6 +31,10 @@ object PackValidator {
     const val RECOMMENDED_TRAY_DIMENSION_PX = 96
     const val MIN_ANIMATED_FRAME_DURATION_MS = 8
     const val MAX_ANIMATED_TOTAL_DURATION_MS = 10_000L
+    const val MAX_SOUND_KB = 256
+    const val MAX_SOUND_BYTES = MAX_SOUND_KB * 1024L
+    const val MAX_SOUND_DURATION_MS = 10_000L
+    const val SOUND_EXTENSION = ".opus"
 
     fun validate(store: LocalPackStore, pack: StickerPack): PackValidationReport {
         val packDir = store.getPackDirectory(pack.identifier)
@@ -243,7 +247,69 @@ object PackValidator {
             )
         }
 
-        return StickerValidationReport(index, sticker.file, assetName, info, issues)
+        val soundInfo = validateStickerSound(
+            sticker = sticker,
+            packDir = packDir,
+            issues = issues,
+        )
+
+        return StickerValidationReport(index, sticker.file, assetName, info, issues, soundInfo)
+    }
+
+    private fun validateStickerSound(
+        sticker: StickerItem,
+        packDir: File,
+        issues: MutableList<ValidationIssue>,
+    ): InspectedOggOpusInfo? {
+        if (sticker.soundFile.isBlank()) return null
+
+        val soundAssetName = PackJsonParser.extractStickerSoundAssetName(sticker.soundFile)
+        if (soundAssetName == null) {
+            issues += error(
+                "Nombre de archivo de sonido inválido: '${sticker.soundFile}' (debe terminar en $SOUND_EXTENSION).",
+            )
+            return null
+        }
+
+        val soundFile = resolveInside(packDir, "stickers/$soundAssetName")
+        if (soundFile == null || !soundFile.isFile) {
+            issues += error("No se encontró el archivo de sonido ($soundAssetName).")
+            return null
+        }
+
+        val sizeBytes = soundFile.length()
+        if (sizeBytes <= 0L) {
+            issues += error("El archivo de sonido está vacío.")
+            return null
+        }
+        if (sizeBytes > MAX_SOUND_BYTES) {
+            issues += error(
+                "El sonido pesa ${formatKb(sizeBytes)} (máximo permitido: $MAX_SOUND_KB KB).",
+            )
+        }
+
+        val soundInfo = OggOpusInspector.inspect(soundFile)
+        if (soundInfo == null) {
+            issues += error("El archivo de sonido no es un contenedor Ogg Opus (.opus) válido.")
+            return null
+        }
+        if (!soundInfo.hasValidCrc) {
+            issues += error("El archivo de sonido Ogg Opus está dañado (CRC inválido).")
+        }
+        if (soundInfo.hasGranuleGaps) {
+            issues += error("El audio Ogg Opus contiene huecos de tiempo incompatibles con WhatsApp.")
+        }
+        if (soundInfo.usefulSamples48k <= 0L || soundInfo.durationMs <= 0L) {
+            issues += error("El audio tiene una duración vacía (0 s).")
+        } else if (soundInfo.usefulSamples48k > OggOpusInspector.MAX_SAMPLES_48K ||
+            soundInfo.durationMs > MAX_SOUND_DURATION_MS
+        ) {
+            issues += error(
+                "El sonido dura ${formatSeconds(soundInfo.durationMs)} (máximo 10 s).",
+            )
+        }
+
+        return soundInfo
     }
 
     private fun resolveInside(packDir: File, relativePath: String): File? {

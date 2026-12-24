@@ -52,3 +52,38 @@ target_link_libraries(
         jnigraphics
         log
 )
+
+# Compilar únicamente la biblioteca estática de libopus (sin pruebas, binarios ni modelos DNN pesados)
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_CUSTOM_MODES OFF CACHE BOOL "" FORCE)
+set(OPUS_DRED OFF CACHE BOOL "" FORCE)
+set(OPUS_OSCE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+
+add_subdirectory(third_party/libopus)
+
+add_library(yanistickers_opus SHARED opus_ogg_jni.cpp)
+
+target_include_directories(
+    yanistickers_opus
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libopus/include
+)
+
+target_compile_options(
+    yanistickers_opus
+    PRIVATE
+        -O3
+        -Wall
+        -Wextra
+)
+
+target_link_libraries(
+    yanistickers_opus
+    PRIVATE
+        opus
+        log
+)

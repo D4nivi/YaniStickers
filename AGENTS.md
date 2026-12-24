@@ -31,7 +31,7 @@
     - `AnimatedStickerCreatorScreen` / `AnimatedStickerCreatorViewModel`: Video Picker & Document Picker (`.webp`/`.gif`/`.mp4`), live framing preview (`TextureView`/`MediaPlayer` for video, muted by default unless video audio is enabled, with trim `RangeSlider` & speed control; Coil for GIF/WebP), collapsible "Audio" card above "Avanzado" (creation mode only: toggle video audio or pick external audio file with trim warnings), passthrough without recompression for already-valid animated WebPs & `.opus`, adaptive quality/FPS/soft-resolution/duration fitting (`≤ 500 KB`, `≤ 10 s`) with Snackbar notice if duration trimming was unavoidable, edit mode.
     - `BackupScreen` / `BackupViewModel`: SAF export all/single `.zip` (`ACTION_CREATE_DOCUMENT`), SAF import (`ACTION_OPEN_DOCUMENT`) with conflict resolution UI.
     - `WhatsAppActionHelper`, `StickerCreatorSharedUi` (includes `StickerAudioCard`), `AppScreen`, `ui/theme/` (forced light theme on `#FFFFFF`, medium blue `#2B76D2` buttons, WhatsApp green `#20B858` button with left-aligned logo, vibrant red `#E52432` destructive actions, `Vanilla Caramel` font in `res/font/vanilla_caramel.otf` with `•` metadata separator).
-  - **Unit tests (`app/src/test/java/...`):** `data/animated/` (`AnimatedStickerEncoderTest`, `FrameSamplingPlannerTest`, `GifMetadataParserTest`), `data/audio/` (`PcmAudioProcessorTest`), `data/backup/` (`PackBackupManagerTest`), `data/image/` (`StaticStickerEncoderTest`, `StickerFramingSnapTest`), `data/pack/` (`LocalPackStoreTest`), `update/` (`AppVersionComparatorTest`, `GitHubUpdateClientTest`), `validation/` (`ImageContainerInspectorTest`, `OggOpusInspectorTest`, `PackValidatorTest`, `TestOpusBuilders`), `whatsapp/` (`WhatsAppContractTest`).
+  - **Unit tests (`app/src/test/java/...`):** `data/animated/` (`AnimatedStickerEncoderTest`, `FrameSamplingPlannerTest`, `GifMetadataParserTest`), `data/audio/` (`PcmAudioProcessorTest`, `StickerAudioEncoderTest`), `data/backup/` (`PackBackupManagerTest`), `data/image/` (`StaticStickerEncoderTest`, `StickerFramingSnapTest`), `data/pack/` (`LocalPackStoreTest`), `update/` (`AppVersionComparatorTest`, `GitHubUpdateClientTest`), `validation/` (`ImageContainerInspectorTest`, `OggOpusInspectorTest`, `PackValidatorTest`, `TestOpusBuilders`), `whatsapp/` (`WhatsAppContractTest`).
 - **UI/UX conventions:**
   - Validation is **transparent**: no "Válido" badges or dedicated Validation screen; only show concise inline error(s) when invalid and keep "Añadir a WhatsApp" disabled.
   - Adding the first sticker to a pack with the default letter icon (`usesDefaultTray = true`) automatically promotes that sticker (frame 0 if animated) to the `96×96` tray icon.
@@ -66,7 +66,7 @@
 
 ## Release / Signing
 
-- `app/build.gradle.kts` configures release signing from env vars (`SIGNING_KEYSTORE_PATH`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`) and allows overriding `versionName`/`versionCode` via `appVersionName`/`appVersionCode` Gradle properties or `APP_VERSION_NAME`/`APP_VERSION_CODE` env vars (defaults: `1.0.0` / `10000`). Without signing env vars, `assembleRelease` produces an unsigned APK.
+- `app/build.gradle.kts` configures release signing from env vars (`SIGNING_KEYSTORE_PATH`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`) and allows overriding `versionName`/`versionCode` via `appVersionName`/`appVersionCode` Gradle properties or `APP_VERSION_NAME`/`APP_VERSION_CODE` env vars (defaults: `1.0.3` / `10003`). Without signing env vars, `assembleRelease` produces an unsigned APK.
 - GitHub Actions uses secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
 - R8 optimization and resource shrinking are enabled for release in `app/build.gradle.kts`.
 - Keep rules belong in `app/src/main/keepRules/*.keep` (AGP 9 layout), not `proguard-rules.pro`.
@@ -76,5 +76,5 @@
 
 - App code: `app/src/main/java/io/github/danivi/yanistickers/` (`data/{pack,backup,image,animated,audio}/`, `update/`, `validation/`, `whatsapp/`, `ui/`)
 - Native code: `app/src/main/cpp/` (`CMakeLists.txt`, `animated_webp_jni.cpp`, `opus_ogg_jni.cpp`, `third_party/{libwebp,libopus}/`)
-- CI workflows: `.github/workflows/release.yml`
+- CI workflows: `.github/workflows/ci.yml`, `.github/workflows/release.yml`
 - Unit tests: `app/src/test/java/...`; instrumented tests: `app/src/androidTest/java/...`

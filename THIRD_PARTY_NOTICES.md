@@ -41,6 +41,11 @@ Los recursos creativos y dependencias listados a continuación **no están cubie
   - Copyright: `Copyright (c) 2010, Google Inc. All rights reserved.`
   - Licencia: **BSD-3-Clause** — texto completo en [`app/src/main/cpp/third_party/libwebp/COPYING`](app/src/main/cpp/third_party/libwebp/COPYING) y concesión adicional de patentes en [`app/src/main/cpp/third_party/libwebp/PATENTS`](app/src/main/cpp/third_party/libwebp/PATENTS).
 
+- **libopus (1.5.2)**
+  - Ubicación: `app/src/main/cpp/third_party/libopus/`
+  - Copyright: `Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.`
+  - Licencia: **BSD-3-Clause** — texto completo y enlaces de concesión de patentes en [`app/src/main/cpp/third_party/libopus/COPYING`](app/src/main/cpp/third_party/libopus/COPYING).
+
 - **Dependencias Android / Kotlin / Jetpack / Coil** (declaradas en `gradle/libs.versions.toml`)
   - **AndroidX** (`androidx.core:core-ktx`, `androidx.lifecycle:*`, `androidx.activity:activity-compose`), **Jetpack Compose** y **Material 3**: licencia **Apache License 2.0**.
   - **Coil 3** (`io.coil-kt.coil3:coil-compose`, `io.coil-kt.coil3:coil-gif`): licencia **Apache License 2.0**.

@@ -1,5 +1,5 @@
 <div align="center">
-    <img src="app/src/main/res/drawable-nodpi/app_logo.webp" width="130" style="border-radius: 20px; alt="Logo de YaniStickers">
+    <img src="app/src/main/res/drawable-nodpi/app_logo.webp" width="130" style="border-radius: 20px;" alt="Logo de YaniStickers">
     <h1>YaniStickers</h1>
 </div>
 
@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin"/>
     <img src="https://img.shields.io/badge/Jetpack%20Compose-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose"/>
     <img src="https://img.shields.io/badge/Material%203-2B76D2?style=for-the-badge&logo=materialdesign&logoColor=white" alt="Material 3"/>
-    <img src="https://img.shields.io/badge/C%2B%2B%20%2F%20libwebp-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++ y libwebp"/>
+    <img src="https://img.shields.io/badge/C%2B%2B%20%2F%20libwebp%20%2F%20libopus-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++, libwebp y libopus"/>
     <img src="https://img.shields.io/badge/WhatsApp-Stickers-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="WhatsApp Stickers"/>
     <img src="https://img.shields.io/badge/Gradle-02303A?style=for-the-badge&logo=gradle&logoColor=white" alt="Gradle"/>
     <a href="https://github.com/D4nivi/YaniStickers/releases/latest"><img src="https://img.shields.io/github/v/release/D4nivi/YaniStickers?color=a97bff&label=version" alt="Latest version"></a>
@@ -16,7 +16,7 @@
 
 ---
 
-**YaniStickers** es una aplicación Android personal pensada para crear, organizar, respaldar y añadir packs de stickers estáticos y animados directamente a **WhatsApp** y **WhatsApp Business**. Funciona **100% sin conexión**, sin servidores externos ni cuentas, procesando imágenes, GIFs y vídeos íntegramente en el propio dispositivo.
+**YaniStickers** es una aplicación Android personal pensada para crear, organizar, respaldar y añadir packs de stickers estáticos, animados y con sonido opcional directamente a **WhatsApp** y **WhatsApp Business**. Funciona **100% sin conexión**, sin servidores externos ni cuentas, procesando imágenes, GIFs, vídeos y audio íntegramente en el propio dispositivo.
 
 <!--
 ## 📱Demostración
@@ -28,9 +28,10 @@
 
 ## ⚡Funcionalidades
 
-- **Packs estáticos y animados:** Crea y edita packs independientes (estáticos o animados).
+- **Packs estáticos y animados:** Crea y edita packs independientes (estáticos o animados), pudiendo combinar stickers con y sin sonido dentro del mismo pack.
 - **Editor de stickers estáticos:** Importa imágenes desde la galería, ajusta el encuadre, mueve, haz zoom y rota en pasos de 90° con guías de centrado, además de editar emojis asociados, texto de accesibilidad y nombre interno.
-- **Editor de stickers animados:** Crea stickers a partir de **vídeos** (`.mp4`), **GIFs** o **WebP animados**, con recorte temporal, ajuste de encuadre y control de velocidad.
+- **Editor de stickers animados:** Crea stickers a partir de **vídeos** (`.mp4`), **GIFs** o **WebP animados**, con recorte temporal, ajuste de encuadre, control de velocidad y optimización automática para mantener la mejor calidad y fluidez dentro de los límites de WhatsApp.
+- **Stickers con sonido opcional:** Añade audio a stickers estáticos desde un archivo de audio o a stickers animados usando la pista del propio vídeo o un archivo externo, codificado localmente a Ogg Opus (`≤ 256 KB`, `≤ 10 s`) y con vista previa de reproducción.
 - **Gestión completa de packs:** Ordena tus packs por nombre o fecha, cambia entre vista de lista y cuadrícula de 3 columnas, reordena stickers, duplica packs o personaliza el icono de bandeja.
 - **Integración directa con WhatsApp:** Envía tus packs con un toque a **WhatsApp** o **WhatsApp Business**, sin anuncios ni mierdas.
 - **Copias de seguridad en `.zip`:** Exporta tus packs a archivos `.zip` e impórtalos más tarde; compártelos con tus amigos si así lo prefieres.
@@ -91,16 +92,11 @@ Puedes descargar el último APK firmado desde la sección de releases del reposi
 
 Una vez instalada, también puedes buscar e instalar nuevas versiones directamente dentro de la app desde el botón de información en la pantalla principal.
 
-## 🚀Próximamente
-
-- **Stickers con sonido:** Por el momento la aplicación **no permite crear stickers con sonido**. Esta funcionalidad se implementará en el futuro en cuanto sea técnicamente posible.
-
 ## ⚖️Disclaimer, licencias y créditos
 
 ### Aviso y limitaciones
 
 - **YaniStickers** se distribuye "tal cual", sin garantías de ningún tipo (véase [`LICENSE`](LICENSE)).
-- Como se indica en el apartado anterior, la app **no soporta stickers con sonido todavía**; solo permite crear e importar stickers estáticos y animados sin audio.
 - Es una aplicación independiente y no está afiliada, asociada ni respaldada por WhatsApp LLC o Meta Platforms, Inc. Para añadir packs es necesario tener instalado WhatsApp o WhatsApp Business en el dispositivo.
 
 ### Licencia del código
@@ -109,4 +105,4 @@ El código fuente original de **YaniStickers**, desarrollado por **Daniel Vidal 
 
 ### Créditos y recursos de terceros
 
-Los recursos creativos y dependencias de terceros incluidos en el proyecto **quedan excluidos** de la licencia del código fuente y conservan sus propias licencias y derechos de autor (detalle completo en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)):
+Los recursos creativos y dependencias de terceros incluidos en el proyecto **quedan excluidos** de la licencia del código fuente y conservan sus propias licencias y derechos de autor (detalle completo en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).

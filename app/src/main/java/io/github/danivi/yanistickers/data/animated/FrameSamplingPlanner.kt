@@ -189,19 +189,21 @@ object FrameSamplingPlanner {
             elapsed += duration
         }
 
-        val minFrameIntervalMs = max(
-            PackValidator.MIN_ANIMATED_FRAME_DURATION_MS,
-            targetMaxFps?.let { (1000.0 / it.coerceIn(1, 30)).roundToInt() } ?: 0,
-        )
+        // 2. Reducir FPS de forma fraccional por marcas temporales objetivo sin saltar al 50 %
+        val fpsSampled = if (targetMaxFps != null) {
+            subsampleByTargetFps(clipped, targetMaxFps)
+        } else {
+            clipped
+        }
 
-        // 2. Fusionar frames consecutivos por debajo del intervalo mínimo (incluidos < 8 ms por speedup)
+        // 3. Fusionar frames consecutivos por debajo del mínimo de WhatsApp (8 ms, p. ej. por speedup)
         val merged = mutableListOf<SampledSourceFrame>()
-        var current = clipped.first()
-        for (i in 1 until clipped.size) {
-            val next = clipped[i]
-            val remainingFramesAfter = clipped.size - 1 - i
+        var current = fpsSampled.first()
+        for (i in 1 until fpsSampled.size) {
+            val next = fpsSampled[i]
+            val remainingFramesAfter = fpsSampled.size - 1 - i
             val mustKeepForMinimumCount = merged.isEmpty() && remainingFramesAfter == 0
-            if (!mustKeepForMinimumCount && current.outputDurationMs < minFrameIntervalMs) {
+            if (!mustKeepForMinimumCount && current.outputDurationMs < PackValidator.MIN_ANIMATED_FRAME_DURATION_MS) {
                 current = current.copy(
                     outputDurationMs = current.outputDurationMs + next.outputDurationMs,
                 )
@@ -230,6 +232,85 @@ object FrameSamplingPlanner {
         return if (clamped.size >= 2) clamped else clipped.take(2).map {
             it.copy(outputDurationMs = it.outputDurationMs.coerceAtLeast(PackValidator.MIN_ANIMATED_FRAME_DURATION_MS))
         }
+    }
+
+    /**
+     * Submuestrea [clipped] seleccionando el frame más cercano a cada marca temporal objetivo
+     * (`1000 / targetMaxFps`), conservando la duración real acumulada entre frames elegidos y
+     * respetando pausas largas de GIFs con cadencia variable.
+     */
+    private fun subsampleByTargetFps(
+        clipped: List<SampledSourceFrame>,
+        targetMaxFps: Int,
+    ): List<SampledSourceFrame> {
+        if (clipped.size <= 2) return clipped
+
+        val targetIntervalMs = max(
+            PackValidator.MIN_ANIMATED_FRAME_DURATION_MS.toDouble(),
+            1000.0 / targetMaxFps.coerceIn(1, 30).toDouble(),
+        )
+
+        val starts = LongArray(clipped.size)
+        var totalDurationMs = 0L
+        for (i in clipped.indices) {
+            starts[i] = totalDurationMs
+            totalDurationMs += clipped[i].outputDurationMs.toLong()
+        }
+
+        val keptIndices = ArrayList<Int>(clipped.size)
+        keptIndices += 0
+        var nextTargetMs = targetIntervalMs
+        var searchStart = 1
+
+        while (nextTargetMs < totalDurationMs.toDouble() && searchStart < clipped.size) {
+            var bestIdx = searchStart
+            var bestDist = abs(starts[searchStart].toDouble() - nextTargetMs)
+            var j = searchStart + 1
+            while (j < clipped.size) {
+                val dist = abs(starts[j].toDouble() - nextTargetMs)
+                if (dist <= bestDist) {
+                    bestDist = dist
+                    bestIdx = j
+                    j++
+                } else {
+                    break
+                }
+            }
+
+            val lastKeptStart = starts[keptIndices.last()].toDouble()
+            val prevDist = abs(lastKeptStart - nextTargetMs)
+            if (prevDist < bestDist) {
+                // Seguimos dentro de un frame largo (p. ej. una pausa de 500 ms en un GIF)
+                nextTargetMs += targetIntervalMs
+            } else {
+                keptIndices += bestIdx
+                searchStart = bestIdx + 1
+                val pickedStart = starts[bestIdx].toDouble()
+                nextTargetMs = if (pickedStart - nextTargetMs > targetIntervalMs * 0.5) {
+                    // Tras una pausa larga, reajustar el cursor para no concentrar frames seguidos
+                    pickedStart + targetIntervalMs
+                } else {
+                    nextTargetMs + targetIntervalMs
+                }
+            }
+        }
+
+        if (keptIndices.size < 2) {
+            keptIndices += (clipped.size / 2).coerceIn(1, clipped.lastIndex)
+        }
+
+        val result = ArrayList<SampledSourceFrame>(keptIndices.size)
+        for (k in keptIndices.indices) {
+            val idx = keptIndices[k]
+            val startMs = starts[idx]
+            val endMs = if (k < keptIndices.lastIndex) starts[keptIndices[k + 1]] else totalDurationMs
+            val spanMs = (endMs - startMs).toInt().coerceAtLeast(1)
+            result += SampledSourceFrame(
+                sourceIndex = clipped[idx].sourceIndex,
+                outputDurationMs = spanMs,
+            )
+        }
+        return result
     }
 
     private inline fun <T> clampTotalDuration(

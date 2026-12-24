@@ -99,4 +99,62 @@ class FrameSamplingPlannerTest {
         val slowed = FrameSamplingPlanner.scaleFrameDurations(List(10) { 50 }, speedMultiplier = 0.25f)
         assertEquals(2_000, slowed.sum())
     }
+
+    @Test
+    fun planFrameSampling_subsamplesFractionallyWithoutDroppingHalfOfFrames() {
+        // 15 fps (60 frames de 67 ms = 4.020 ms) -> 12 fps debe conservar ~48 frames (no caer a 30 = 7,5 fps)
+        val fifteenFps = List(60) { 67 }
+        val twelveFps = FrameSamplingPlanner.planFrameSampling(
+            sourceDurationsMs = fifteenFps,
+            maxTotalDurationMs = PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS,
+            targetMaxFps = 12,
+        )
+        assertTrue("Se esperaban ~48 frames a 12 fps, fueron ${twelveFps.size}", twelveFps.size in 46..50)
+        assertEquals(fifteenFps.sum(), twelveFps.sumOf { it.outputDurationMs })
+        assertTrue(twelveFps.all { it.outputDurationMs >= PackValidator.MIN_ANIMATED_FRAME_DURATION_MS })
+
+        // 12 fps (60 frames de 83 ms = 4.980 ms) -> 10 fps debe conservar ~50 frames (no caer a 30 = 6 fps)
+        val twelveSource = List(60) { 83 }
+        val tenFps = FrameSamplingPlanner.planFrameSampling(
+            sourceDurationsMs = twelveSource,
+            maxTotalDurationMs = PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS,
+            targetMaxFps = 10,
+        )
+        assertTrue("Se esperaban ~50 frames a 10 fps, fueron ${tenFps.size}", tenFps.size in 48..52)
+        assertEquals(twelveSource.sum(), tenFps.sumOf { it.outputDurationMs })
+
+        // 30 fps (30 frames de 33 ms = 990 ms) -> 24 fps debe conservar ~24 frames (no caer a 15)
+        val thirtySource = List(30) { 33 }
+        val twentyFourFps = FrameSamplingPlanner.planFrameSampling(
+            sourceDurationsMs = thirtySource,
+            maxTotalDurationMs = PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS,
+            targetMaxFps = 24,
+        )
+        assertTrue("Se esperaban ~24 frames a 24 fps, fueron ${twentyFourFps.size}", twentyFourFps.size in 22..26)
+        assertEquals(thirtySource.sum(), twentyFourFps.sumOf { it.outputDurationMs })
+    }
+
+    @Test
+    fun planFrameSampling_preservesVariableFpsLongPausesAndSlowerSources() {
+        // GIF con pausa larga de 500 ms en el frame 2 rodeada de frames rápidos de 50 ms
+        val variableGif = listOf(50, 50, 500, 50, 50)
+        val sampled = FrameSamplingPlanner.planFrameSampling(
+            sourceDurationsMs = variableGif,
+            maxTotalDurationMs = PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS,
+            targetMaxFps = 10,
+        )
+        assertEquals(variableGif.sum(), sampled.sumOf { it.outputDurationMs })
+        val pauseFrame = sampled.firstOrNull { it.sourceIndex == 2 }
+        assertTrue("Debe conservarse el frame de pausa con sus 500 ms", pauseFrame != null && pauseFrame.outputDurationMs == 500)
+
+        // Fuente más lenta (5 fps = 200 ms) con tope de 12 fps -> no debe descartar ningún frame
+        val slowSource = List(10) { 200 }
+        val keptAll = FrameSamplingPlanner.planFrameSampling(
+            sourceDurationsMs = slowSource,
+            maxTotalDurationMs = PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS,
+            targetMaxFps = 12,
+        )
+        assertEquals(10, keptAll.size)
+        assertTrue(keptAll.all { it.outputDurationMs == 200 })
+    }
 }

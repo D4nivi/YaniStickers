@@ -13,6 +13,8 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
@@ -28,6 +30,7 @@ data class EncodedAnimatedWebpResult(
     val targetFps: Int?,
     val recompressed: Boolean,
     val durationTrimmed: Boolean,
+    val internalResolutionPx: Int = PackValidator.STICKER_DIMENSION_PX,
 ) {
     val sizeBytes: Long
         get() = bytes.size.toLong()
@@ -90,10 +93,16 @@ internal data class WebpEncodeProfile(
     val useSharpYuv: Boolean,
     val minimizeSize: Boolean,
     val allowMixed: Boolean,
+    val snsStrength: Int,
+    val filterStrength: Int,
+    val filterSharpness: Int,
+    val autofilter: Boolean,
+    val preprocessing: Int,
 )
 
 /**
- * Resultado seleccionado por el buscador adaptativo de calidad y cadencia antes del refinado final.
+ * Resultado seleccionado por el buscador adaptativo de calidad, cadencia y resolución interna
+ * antes del refinado final.
  */
 internal data class AnimatedSearchSelection(
     val schedule: List<SampledSourceFrame>,
@@ -101,26 +110,37 @@ internal data class AnimatedSearchSelection(
     val bytes: ByteArray,
     val targetFps: Int?,
     val durationTrimmed: Boolean,
+    val internalResolutionPx: Int = PackValidator.STICKER_DIMENSION_PX,
 )
 
 /**
  * Codifica stickers animados a WebP (`512×512`, `≤ 500 KB`, `≤ 10 s`) mediante `libwebp` nativo,
- * realizando búsqueda binaria de calidad por nivel de FPS sobre frames cacheados y refinado final
- * con `method = 4`, `sharp_yuv`, multipasada de entropía y optimización de tamaño por frame.
+ * realizando búsqueda binaria de calidad por nivel de FPS y resolución interna suave (`512 → 384 → 320`)
+ * sobre frames cacheados y refinado final con `method = 4`, `sharp_yuv`, multipasada de entropía y
+ * optimización de tamaño por frame.
  */
 object AnimatedStickerEncoder {
 
     private const val SEARCH_WEBP_METHOD = 3
     private const val FINAL_WEBP_METHOD = 4
     private const val FINAL_WEBP_PASS = 2
+    private const val DEFAULT_SNS_STRENGTH = 70
+    private const val DEFAULT_FILTER_STRENGTH = 40
+    private const val DEFAULT_FILTER_SHARPNESS = 2
+    private const val DEFAULT_PREPROCESSING = 1
     private const val TARGET_SAFE_BYTES = 465 * 1024L
     private const val OPTIMAL_SEARCH_STOP_BYTES = 445 * 1024L
+    private const val OPTIMAL_FINAL_UPGRADE_BYTES = 430 * 1024L
     private const val MAX_SEARCH_QUALITY = 92f
     private const val FALLBACK_STAGE_START_QUALITY = 68f
     private const val MIN_FALLBACK_QUALITY = 6f
     private const val QUALITY_CONVERGENCE_DELTA = 4f
     private const val MAX_UPWARD_ATTEMPTS = 3
     private const val MAX_STAGE_ATTEMPTS = 4
+    private const val MIN_TRIMMED_DURATION_MS = 1_000L
+    internal const val FULL_INTERNAL_RESOLUTION_PX = PackValidator.STICKER_DIMENSION_PX
+    internal const val MEDIUM_INTERNAL_RESOLUTION_PX = 384
+    internal const val COMPACT_INTERNAL_RESOLUTION_PX = 320
     internal const val MIN_RECOMMENDED_ANIMATION_MS = 500L
     private const val MAX_AUTO_LOOPS = 5
 
@@ -128,8 +148,13 @@ object AnimatedStickerEncoder {
         method = SEARCH_WEBP_METHOD,
         pass = 1,
         useSharpYuv = false,
-        minimizeSize = false,
+        minimizeSize = true,
         allowMixed = false,
+        snsStrength = DEFAULT_SNS_STRENGTH,
+        filterStrength = DEFAULT_FILTER_STRENGTH,
+        filterSharpness = DEFAULT_FILTER_SHARPNESS,
+        autofilter = true,
+        preprocessing = DEFAULT_PREPROCESSING,
     )
 
     private val FINAL_PROFILE = WebpEncodeProfile(
@@ -138,6 +163,11 @@ object AnimatedStickerEncoder {
         useSharpYuv = true,
         minimizeSize = true,
         allowMixed = false,
+        snsStrength = DEFAULT_SNS_STRENGTH,
+        filterStrength = DEFAULT_FILTER_STRENGTH,
+        filterSharpness = DEFAULT_FILTER_SHARPNESS,
+        autofilter = true,
+        preprocessing = DEFAULT_PREPROCESSING,
     )
 
     /**
@@ -232,15 +262,18 @@ object AnimatedStickerEncoder {
             .roundToLong()
             .coerceIn(250L, PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS)
         val initialVideoFps = chooseInitialVideoFps(selectedOutputDurationMs)
-        val effectiveStartFps = if (probe.kind == AnimatedSourceKind.VIDEO) {
-            initialVideoFps
-        } else {
-            AnimatedFrameExtractor.MAX_INITIAL_ANIM_FPS
-        }
         val estimatedCount = if (probe.kind == AnimatedSourceKind.VIDEO) {
             ((selectedOutputDurationMs / 1000.0) * initialVideoFps).toInt().coerceAtLeast(2)
         } else {
-            probe.frameDurationsMs.size.coerceAtLeast(2)
+            val scaledPreview = FrameSamplingPlanner.scaleFrameDurations(
+                sourceDurationsMs = probe.frameDurationsMs,
+                speedMultiplier = safeSpeed,
+            )
+            FrameSamplingPlanner.planFrameSampling(
+                sourceDurationsMs = scaledPreview,
+                maxTotalDurationMs = PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS,
+                targetMaxFps = AnimatedFrameExtractor.MAX_INITIAL_ANIM_FPS,
+            ).size.coerceAtLeast(2)
         }
         val initialQuality = estimateInitialQuality(estimatedCount)
 
@@ -283,6 +316,12 @@ object AnimatedStickerEncoder {
                             method = SEARCH_PROFILE.method,
                             pass = SEARCH_PROFILE.pass,
                             useSharpYuv = SEARCH_PROFILE.useSharpYuv,
+                            snsStrength = SEARCH_PROFILE.snsStrength,
+                            filterStrength = SEARCH_PROFILE.filterStrength,
+                            filterSharpness = SEARCH_PROFILE.filterSharpness,
+                            autofilter = SEARCH_PROFILE.autofilter,
+                            preprocessing = SEARCH_PROFILE.preprocessing,
+                            internalResolutionPx = 0,
                         )
                         val frac = ((idx + 1).toFloat() / totalEst.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                         emitProgress(0.05f + frac * 0.55f, "Codificando frames (${idx + 1}/$totalEst)...")
@@ -306,6 +345,12 @@ object AnimatedStickerEncoder {
                                     method = SEARCH_PROFILE.method,
                                     pass = SEARCH_PROFILE.pass,
                                     useSharpYuv = SEARCH_PROFILE.useSharpYuv,
+                                    snsStrength = SEARCH_PROFILE.snsStrength,
+                                    filterStrength = SEARCH_PROFILE.filterStrength,
+                                    filterSharpness = SEARCH_PROFILE.filterSharpness,
+                                    autofilter = SEARCH_PROFILE.autofilter,
+                                    preprocessing = SEARCH_PROFILE.preprocessing,
+                                    internalResolutionPx = 0,
                                 )
                             }
                         }
@@ -319,6 +364,14 @@ object AnimatedStickerEncoder {
             val firstResultBytes = pass1Bytes!!
             val directBuffer = ByteBuffer.allocateDirect(sizePx * sizePx * 4)
             var currentProgress = 0.66f
+            val baseSingleLoopMs = baseDurations.fold(0L) { acc, d -> acc + d.toLong() }.coerceAtLeast(1L)
+            val effectiveStartFps = if (probe.kind == AnimatedSourceKind.VIDEO) {
+                initialVideoFps
+            } else {
+                ((baseDurations.size * 1000.0) / baseSingleLoopMs.toDouble())
+                    .roundToInt()
+                    .coerceIn(1, AnimatedFrameExtractor.MAX_INITIAL_ANIM_FPS)
+            }
 
             RawRgbaSequenceReader(rawFramesFile, sizePx).use { reader ->
                 val selection = searchBestScheduleAndQuality(
@@ -336,10 +389,11 @@ object AnimatedStickerEncoder {
                         emitProgress(currentProgress, msg)
                         currentProgress = (currentProgress + 0.03f).coerceAtMost(0.88f)
                     },
-                    encodeFast = { schedule, quality ->
+                    encodeFast = { schedule, quality, internalResPx ->
                         encodeSchedule(
                             schedule = schedule,
                             quality = quality,
+                            internalResolutionPx = internalResPx,
                             loopMultiplier = loopMultiplier,
                             reader = reader,
                             directBuffer = directBuffer,
@@ -377,6 +431,7 @@ object AnimatedStickerEncoder {
                     targetFps = resolvedTargetFps,
                     recompressed = true,
                     durationTrimmed = selection.durationTrimmed,
+                    internalResolutionPx = selection.internalResolutionPx,
                 )
             }
         } finally {
@@ -391,32 +446,53 @@ object AnimatedStickerEncoder {
         directBuffer: ByteBuffer,
         highProfile: WebpEncodeProfile,
         onFrameProgress: (done: Int, total: Int) -> Unit,
-    ): Pair<ByteArray, Float> {
-        val candidate = encodeSchedule(
+    ): Pair<ByteArray, Float> = refineFinalEncode(selection) { quality ->
+        encodeSchedule(
             schedule = selection.schedule,
-            quality = selection.quality,
+            quality = quality,
+            internalResolutionPx = selection.internalResolutionPx,
             loopMultiplier = loopMultiplier,
             reader = reader,
             directBuffer = directBuffer,
             profile = highProfile,
             onFrameProgress = onFrameProgress,
         )
-        if (candidate.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
+    }
+
+    /**
+     * Ejecuta el paso final de máxima nitidez (`FINAL_PROFILE`):
+     * - Si el resultado queda muy por debajo de 500 KB, realiza un intento ascendente para aprovechar
+     *   el margen libre en calidad real.
+     * - Si `sharp_yuv` supera por poco los 500 KB, aplica un ajuste fino descendente sin perder el perfil final.
+     */
+    internal suspend fun refineFinalEncode(
+        selection: AnimatedSearchSelection,
+        encodeFinal: suspend (quality: Float) -> ByteArray,
+    ): Pair<ByteArray, Float> {
+        val candidate = encodeFinal(selection.quality)
+        val candidateSize = candidate.size.toLong()
+        if (candidateSize <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
+            if (candidateSize < OPTIMAL_FINAL_UPGRADE_BYTES &&
+                selection.quality < MAX_SEARCH_QUALITY - 2f
+            ) {
+                val ratio = TARGET_SAFE_BYTES.toFloat() / candidateSize.coerceAtLeast(1L).toFloat()
+                val boost = ((ratio - 1f) * selection.quality * 0.75f).coerceIn(4f, 18f)
+                val boostedQuality = (selection.quality + boost).coerceAtMost(MAX_SEARCH_QUALITY)
+                if (boostedQuality - selection.quality >= 2f) {
+                    val upgraded = encodeFinal(boostedQuality)
+                    if (upgraded.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
+                        return upgraded to boostedQuality
+                    }
+                }
+            }
             return candidate to selection.quality
         }
 
-        // Si sharp_yuv o minimizeSize superasen por poco los 500 KB, bajar un pequeño paso antes de usar el rápido
-        val steppedQuality = (selection.quality - 5f).coerceAtLeast(MIN_FALLBACK_QUALITY)
+        val overflowStep = (selection.quality - estimateNextQuality(selection.quality, candidateSize))
+            .coerceIn(3f, 8f)
+        val steppedQuality = (selection.quality - overflowStep).coerceAtLeast(MIN_FALLBACK_QUALITY)
         if (steppedQuality < selection.quality - 0.5f) {
-            val retried = encodeSchedule(
-                schedule = selection.schedule,
-                quality = steppedQuality,
-                loopMultiplier = loopMultiplier,
-                reader = reader,
-                directBuffer = directBuffer,
-                profile = highProfile,
-                onFrameProgress = onFrameProgress,
-            )
+            val retried = encodeFinal(steppedQuality)
             if (retried.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
                 return retried to steppedQuality
             }
@@ -425,10 +501,13 @@ object AnimatedStickerEncoder {
     }
 
     /**
-     * Busca la combinación de cadencia y calidad más alta dentro del límite de 500 KB:
+     * Busca la combinación de cadencia, resolución interna suave y calidad más alta dentro del límite de 500 KB:
      * - Si la pasada inicial ya cabe con holgura, intenta subir la calidad hacia 92.
-     * - Si excede 500 KB, ejecuta búsqueda binaria por etapas respetando un piso de calidad
-     *   antes de sacrificar FPS o duración.
+     * - Si excede 500 KB, recorre etapas ordenadas de menor a mayor pérdida perceptual:
+     *   1) 512 px con duración completa y FPS suaves (`original → 18 → 15 → 12`).
+     *   2) 384 px reescalado suavemente a 512×512 con duración completa y `12 → 10 fps`.
+     *   3) 320 px reescalado suavemente a 512×512 con duración completa y `10 → 8 → 6 fps`.
+     *   4) Último recurso: recorte proporcional de duración (`80 % → 60 % → 40 %`) a 320 px.
      */
     internal suspend fun searchBestScheduleAndQuality(
         baseDurations: List<Int>,
@@ -437,7 +516,7 @@ object AnimatedStickerEncoder {
         startFps: Int,
         loopMultiplier: Int,
         onAttempt: (quality: Float, isUpward: Boolean) -> Unit = { _, _ -> },
-        encodeFast: suspend (schedule: List<SampledSourceFrame>, quality: Float) -> ByteArray,
+        encodeFast: suspend (schedule: List<SampledSourceFrame>, quality: Float, internalResolutionPx: Int) -> ByteArray,
     ): AnimatedSearchSelection {
         val initialSchedule = baseDurations.mapIndexed { index, dur ->
             SampledSourceFrame(
@@ -452,7 +531,9 @@ object AnimatedStickerEncoder {
                 initialQuality = initialQuality,
                 initialBytes = initialBytes,
                 onAttempt = onAttempt,
-                encodeFast = encodeFast,
+                encodeFast = { schedule, quality ->
+                    encodeFast(schedule, quality, FULL_INTERNAL_RESOLUTION_PX)
+                },
             )
         }
 
@@ -460,53 +541,104 @@ object AnimatedStickerEncoder {
         val baseTotalMs = baseDurations.fold(0L) { acc, d -> acc + d.toLong() }
             .coerceAtMost(maxSingleLoopMs)
 
-        val fpsCandidates = buildList {
-            add(null)
-            if (startFps > 18) add(18)
-            if (startFps > 15) add(15)
-            if (startFps > 12) add(12)
-            if (startFps > 10) add(10)
-            add(8)
-            add(6)
-        }
-        val durationCaps = buildList {
-            add(baseTotalMs)
-            listOf(7_000L, 5_000L, 3_500L).forEach { cap ->
-                if (cap < baseTotalMs) add(cap)
-            }
-        }
-
         data class SearchStage(
             val schedule: List<SampledSourceFrame>,
             val targetFps: Int?,
+            val internalResolutionPx: Int,
+            val minAcceptableQuality: Float,
             val trimmed: Boolean,
         )
 
         val stages = mutableListOf<SearchStage>()
-        for ((capIdx, maxDurMs) in durationCaps.withIndex()) {
-            val trimmed = capIdx > 0
-            for (targetFps in fpsCandidates) {
-                val schedule = FrameSamplingPlanner.planFrameSampling(
-                    sourceDurationsMs = baseDurations,
-                    maxTotalDurationMs = maxDurMs,
-                    targetMaxFps = targetFps,
-                )
-                if (schedule.size < 2) continue
-                if (stages.lastOrNull()?.schedule == schedule) continue
-                stages += SearchStage(schedule = schedule, targetFps = targetFps, trimmed = trimmed)
-            }
+        val seenKeys = HashSet<Pair<List<SampledSourceFrame>, Int>>()
+        fun addStage(
+            maxDurMs: Long,
+            targetFps: Int?,
+            internalResPx: Int,
+            minQuality: Float,
+            trimmed: Boolean,
+        ) {
+            val schedule = FrameSamplingPlanner.planFrameSampling(
+                sourceDurationsMs = baseDurations,
+                maxTotalDurationMs = maxDurMs,
+                targetMaxFps = targetFps,
+            )
+            if (schedule.size < 2) return
+            val key = schedule to internalResPx
+            if (!seenKeys.add(key)) return
+            stages += SearchStage(
+                schedule = schedule,
+                targetFps = targetFps,
+                internalResolutionPx = internalResPx,
+                minAcceptableQuality = minQuality,
+                trimmed = trimmed,
+            )
         }
+
+        // Fase 1: 512 px, duración completa, FPS original y escalones suaves hasta 12 fps
+        addStage(baseTotalMs, null, FULL_INTERNAL_RESOLUTION_PX, 36f, trimmed = false)
+        if (startFps > 18) addStage(baseTotalMs, 18, FULL_INTERNAL_RESOLUTION_PX, 34f, trimmed = false)
+        if (startFps > 15) addStage(baseTotalMs, 15, FULL_INTERNAL_RESOLUTION_PX, 34f, trimmed = false)
+        if (startFps > 12) addStage(baseTotalMs, 12, FULL_INTERNAL_RESOLUTION_PX, 32f, trimmed = false)
+
+        // Fase 2: 384 px suave (sobre lienzo 512×512), duración completa, 12 → 10 fps
+        addStage(
+            maxDurMs = baseTotalMs,
+            targetFps = if (startFps > 12) 12 else null,
+            internalResPx = MEDIUM_INTERNAL_RESOLUTION_PX,
+            minQuality = 30f,
+            trimmed = false,
+        )
+        if (startFps > 10) {
+            addStage(baseTotalMs, 10, MEDIUM_INTERNAL_RESOLUTION_PX, 28f, trimmed = false)
+        }
+
+        // Fase 3: 320 px suave (sobre lienzo 512×512), duración completa, 10 → 8 → 6 fps
+        addStage(
+            maxDurMs = baseTotalMs,
+            targetFps = if (startFps > 10) 10 else null,
+            internalResPx = COMPACT_INTERNAL_RESOLUTION_PX,
+            minQuality = 26f,
+            trimmed = false,
+        )
+        if (startFps > 8) {
+            addStage(baseTotalMs, 8, COMPACT_INTERNAL_RESOLUTION_PX, 22f, trimmed = false)
+        }
+        addStage(baseTotalMs, 6, COMPACT_INTERNAL_RESOLUTION_PX, 16f, trimmed = false)
+
+        // Fase 4 (último recurso): recorte proporcional de duración a 320 px
+        val trimCaps = listOf(0.80, 0.60, 0.40)
+            .map { factor -> (baseTotalMs * factor).roundToLong().coerceAtLeast(MIN_TRIMMED_DURATION_MS) }
+            .filter { cap -> cap < baseTotalMs - 200L }
+            .distinct()
+        for (capMs in trimCaps) {
+            addStage(
+                maxDurMs = capMs,
+                targetFps = if (startFps > 8) 8 else null,
+                internalResPx = COMPACT_INTERNAL_RESOLUTION_PX,
+                minQuality = 18f,
+                trimmed = true,
+            )
+            addStage(capMs, 6, COMPACT_INTERNAL_RESOLUTION_PX, 12f, trimmed = true)
+        }
+
+        data class MeasuredProbe(
+            val frameCount: Int,
+            val internalResolutionPx: Int,
+            val quality: Float,
+            val sizeBytes: Long,
+        )
+
+        var lastMeasured = MeasuredProbe(
+            frameCount = initialSchedule.size,
+            internalResolutionPx = FULL_INTERNAL_RESOLUTION_PX,
+            quality = initialQuality,
+            sizeBytes = initialBytes.size.toLong(),
+        )
 
         for ((stageIdx, stage) in stages.withIndex()) {
             val isLastStage = stageIdx == stages.lastIndex
-            val minAcceptableQuality = when {
-                isLastStage -> MIN_FALLBACK_QUALITY
-                stage.targetFps == null && !stage.trimmed -> 28f
-                (stage.targetFps ?: 18) >= 15 && !stage.trimmed -> 26f
-                (stage.targetFps ?: 12) >= 10 && !stage.trimmed -> 22f
-                !stage.trimmed -> 16f
-                else -> 12f
-            }
+            val minAcceptableQuality = if (isLastStage) MIN_FALLBACK_QUALITY else stage.minAcceptableQuality
 
             var lowValidQuality: Float? = null
             var lowValidBytes: ByteArray? = null
@@ -515,14 +647,46 @@ object AnimatedStickerEncoder {
                 estimateNextQuality(initialQuality, initialBytes.size.toLong())
                     .coerceIn(minAcceptableQuality, (initialQuality - 4f).coerceAtLeast(minAcceptableQuality))
             } else {
-                FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality)
+                // Predecir tamaño a partir de la última medición real para converger o descartar en 1 intento
+                val frameRatio = stage.schedule.size.toDouble() / lastMeasured.frameCount.coerceAtLeast(1).toDouble()
+                val resRatio = (stage.internalResolutionPx.toDouble() / lastMeasured.internalResolutionPx.toDouble()).pow(1.2)
+                val predictedAtRefQ = (lastMeasured.sizeBytes.toDouble() * frameRatio * resRatio)
+                    .roundToLong()
+                    .coerceAtLeast(1L)
+                val qScaleToMin = if (minAcceptableQuality < lastMeasured.quality) {
+                    0.35 + 0.65 * (minAcceptableQuality / lastMeasured.quality.coerceAtLeast(1f))
+                } else {
+                    1.0
+                }
+                val predictedAtMinQ = (predictedAtRefQ * qScaleToMin).roundToLong()
+                when {
+                    !isLastStage && predictedAtMinQ > (PackValidator.MAX_ANIMATED_STICKER_BYTES * 1.05).toLong() -> {
+                        // Si la predicción ya desborda incluso en el mínimo, probar el mínimo primero
+                        minAcceptableQuality
+                    }
+                    predictedAtRefQ <= TARGET_SAFE_BYTES -> {
+                        val ratioUp = TARGET_SAFE_BYTES.toFloat() / predictedAtRefQ.toFloat()
+                        (lastMeasured.quality * ratioUp.coerceAtMost(1.45f))
+                            .coerceIn(minAcceptableQuality, FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality))
+                    }
+                    else -> {
+                        estimateNextQuality(lastMeasured.quality, predictedAtRefQ)
+                            .coerceIn(minAcceptableQuality, FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality))
+                    }
+                }
             }
 
             for (attempt in 0 until MAX_STAGE_ATTEMPTS) {
                 currentCoroutineContext().ensureActive()
                 onAttempt(probeQuality, false)
-                val bytes = encodeFast(stage.schedule, probeQuality)
+                val bytes = encodeFast(stage.schedule, probeQuality, stage.internalResolutionPx)
                 val sizeBytes = bytes.size.toLong()
+                lastMeasured = MeasuredProbe(
+                    frameCount = stage.schedule.size,
+                    internalResolutionPx = stage.internalResolutionPx,
+                    quality = probeQuality,
+                    sizeBytes = sizeBytes,
+                )
 
                 if (sizeBytes <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
                     lowValidQuality = probeQuality
@@ -534,6 +698,7 @@ object AnimatedStickerEncoder {
                             bytes = bytes,
                             targetFps = stage.targetFps,
                             durationTrimmed = stage.trimmed,
+                            internalResolutionPx = stage.internalResolutionPx,
                         )
                     }
                     val ceiling = highOversizedQuality
@@ -541,7 +706,7 @@ object AnimatedStickerEncoder {
                         if (ceiling - probeQuality <= QUALITY_CONVERGENCE_DELTA) break
                         probeQuality = (probeQuality + ceiling) / 2f
                     } else {
-                        val nextUp = (probeQuality + 20f).coerceAtMost(MAX_SEARCH_QUALITY)
+                        val nextUp = (probeQuality + 22f).coerceAtMost(MAX_SEARCH_QUALITY)
                         if (nextUp - probeQuality < 2f) break
                         probeQuality = nextUp
                     }
@@ -568,7 +733,7 @@ object AnimatedStickerEncoder {
             if (lowValidBytes == null && isLastStage) {
                 currentCoroutineContext().ensureActive()
                 onAttempt(MIN_FALLBACK_QUALITY, false)
-                val fallbackBytes = encodeFast(stage.schedule, MIN_FALLBACK_QUALITY)
+                val fallbackBytes = encodeFast(stage.schedule, MIN_FALLBACK_QUALITY, stage.internalResolutionPx)
                 if (fallbackBytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
                     lowValidQuality = MIN_FALLBACK_QUALITY
                     lowValidBytes = fallbackBytes
@@ -582,6 +747,7 @@ object AnimatedStickerEncoder {
                     bytes = lowValidBytes,
                     targetFps = stage.targetFps,
                     durationTrimmed = stage.trimmed,
+                    internalResolutionPx = stage.internalResolutionPx,
                 )
             }
         }
@@ -648,6 +814,7 @@ object AnimatedStickerEncoder {
     private suspend fun encodeSchedule(
         schedule: List<SampledSourceFrame>,
         quality: Float,
+        internalResolutionPx: Int,
         loopMultiplier: Int,
         reader: RawRgbaSequenceReader,
         directBuffer: ByteBuffer,
@@ -657,6 +824,7 @@ object AnimatedStickerEncoder {
         val sizePx = PackValidator.STICKER_DIMENSION_PX
         val safeLoops = loopMultiplier.coerceAtLeast(1)
         val totalFrames = schedule.size * safeLoops
+        val effectiveInternalRes = if (internalResolutionPx in 64 until sizePx) internalResolutionPx else 0
         var encodedFrames = 0
         NativeWebpCodec.openEncoder(
             width = sizePx,
@@ -677,6 +845,12 @@ object AnimatedStickerEncoder {
                         method = profile.method,
                         pass = profile.pass,
                         useSharpYuv = profile.useSharpYuv,
+                        snsStrength = profile.snsStrength,
+                        filterStrength = profile.filterStrength,
+                        filterSharpness = profile.filterSharpness,
+                        autofilter = profile.autofilter,
+                        preprocessing = profile.preprocessing,
+                        internalResolutionPx = effectiveInternalRes,
                     )
                     encodedFrames++
                     onFrameProgress?.invoke(encodedFrames, totalFrames)

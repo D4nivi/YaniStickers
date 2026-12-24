@@ -99,6 +99,7 @@ import kotlin.math.roundToLong
 fun AnimatedStickerCreatorScreen(
     viewModel: AnimatedStickerCreatorViewModel,
     onBack: () -> Unit,
+    onSaved: (notice: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -152,8 +153,9 @@ fun AnimatedStickerCreatorScreen(
 
     LaunchedEffect(state.saved) {
         if (state.saved) {
+            val notice = state.savedNotice
             viewModel.consumeSaved()
-            onBack()
+            onSaved(notice)
         }
     }
 

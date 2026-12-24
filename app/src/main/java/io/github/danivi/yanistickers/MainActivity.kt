@@ -10,8 +10,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.danivi.yanistickers.ui.AnimatedStickerCreatorScreen
@@ -40,6 +43,7 @@ class MainActivity : ComponentActivity() {
                 val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.PackList) }
                 // Se conserva fuera del `when` para mantener el scroll de la lista al entrar y volver de un pack
                 val packListState = rememberLazyListState()
+                var pendingEditorNotice by remember { mutableStateOf<String?>(null) }
                 val currentScreen = backStack.last()
 
                 BackHandler(enabled = backStack.size > 1) {
@@ -68,6 +72,11 @@ class MainActivity : ComponentActivity() {
                         )
                         LaunchedEffect(currentScreen) {
                             editorViewModel.refresh()
+                        }
+                        LaunchedEffect(pendingEditorNotice) {
+                            val notice = pendingEditorNotice ?: return@LaunchedEffect
+                            editorViewModel.showMessage(notice)
+                            pendingEditorNotice = null
                         }
                         PackEditorScreen(
                             viewModel = editorViewModel,
@@ -153,6 +162,12 @@ class MainActivity : ComponentActivity() {
                         AnimatedStickerCreatorScreen(
                             viewModel = animatedViewModel,
                             onBack = {
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                            },
+                            onSaved = { notice ->
+                                if (!notice.isNullOrBlank()) {
+                                    pendingEditorNotice = notice
+                                }
                                 if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
                             },
                         )

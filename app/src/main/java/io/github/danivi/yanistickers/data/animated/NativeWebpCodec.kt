@@ -46,9 +46,30 @@ object NativeWebpCodec {
             method: Int = 1,
             pass: Int = 1,
             useSharpYuv: Boolean = false,
+            snsStrength: Int = 70,
+            filterStrength: Int = 40,
+            filterSharpness: Int = 2,
+            autofilter: Boolean = true,
+            preprocessing: Int = 1,
+            internalResolutionPx: Int = 0,
         ) {
             check(!closed && handle != 0L) { "El codificador WebP ya fue cerrado." }
-            val ok = nativeAddFrame(handle, bitmap, durationMs, quality, lossless, method, pass, useSharpYuv)
+            val ok = nativeAddFrame(
+                handle = handle,
+                bitmap = bitmap,
+                durationMs = durationMs,
+                quality = quality,
+                lossless = lossless,
+                method = method,
+                pass = pass,
+                useSharpYuv = useSharpYuv,
+                snsStrength = snsStrength,
+                filterStrength = filterStrength,
+                filterSharpness = filterSharpness,
+                autofilter = autofilter,
+                preprocessing = preprocessing,
+                internalResolutionPx = internalResolutionPx,
+            )
             if (!ok) {
                 val detail = nativeGetLastError(handle) ?: "Error al añadir frame WebP."
                 error(detail)
@@ -63,6 +84,12 @@ object NativeWebpCodec {
             method: Int = 1,
             pass: Int = 1,
             useSharpYuv: Boolean = false,
+            snsStrength: Int = 70,
+            filterStrength: Int = 40,
+            filterSharpness: Int = 2,
+            autofilter: Boolean = true,
+            preprocessing: Int = 1,
+            internalResolutionPx: Int = 0,
         ) {
             check(!closed && handle != 0L) { "El codificador WebP ya fue cerrado." }
             val ok = nativeAddRgbaBufferFrame(
@@ -74,6 +101,12 @@ object NativeWebpCodec {
                 method = method,
                 pass = pass,
                 useSharpYuv = useSharpYuv,
+                snsStrength = snsStrength,
+                filterStrength = filterStrength,
+                filterSharpness = filterSharpness,
+                autofilter = autofilter,
+                preprocessing = preprocessing,
+                internalResolutionPx = internalResolutionPx,
             )
             if (!ok) {
                 val detail = nativeGetLastError(handle) ?: "Error al añadir buffer RGBA WebP."
@@ -159,6 +192,12 @@ object NativeWebpCodec {
         method: Int,
         pass: Int,
         useSharpYuv: Boolean,
+        snsStrength: Int,
+        filterStrength: Int,
+        filterSharpness: Int,
+        autofilter: Boolean,
+        preprocessing: Int,
+        internalResolutionPx: Int,
     ): Boolean
 
     private external fun nativeAddRgbaBufferFrame(
@@ -170,6 +209,12 @@ object NativeWebpCodec {
         method: Int,
         pass: Int,
         useSharpYuv: Boolean,
+        snsStrength: Int,
+        filterStrength: Int,
+        filterSharpness: Int,
+        autofilter: Boolean,
+        preprocessing: Int,
+        internalResolutionPx: Int,
     ): Boolean
 
     private external fun nativeFinishEncoder(handle: Long): ByteArray?

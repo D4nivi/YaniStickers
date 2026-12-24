@@ -58,7 +58,13 @@ bool EncodeRgbaFrame(
     jboolean lossless,
     jint method,
     jint pass,
-    jboolean useSharpYuv
+    jboolean useSharpYuv,
+    jint snsStrength,
+    jint filterStrength,
+    jint filterSharpness,
+    jboolean autofilter,
+    jint preprocessing,
+    jint internalResolutionPx
 ) {
     WebPPicture pic;
     if (!WebPPictureInit(&pic)) {
@@ -74,6 +80,19 @@ bool EncodeRgbaFrame(
         return false;
     }
 
+    // Reescalado interno suave (band-limiting) manteniendo el lienzo 512×512 y el encuadre intacto
+    if (internalResolutionPx >= 64 &&
+        (internalResolutionPx < session->width || internalResolutionPx < session->height)) {
+        const int scaledW = std::min<int>(static_cast<int>(internalResolutionPx), session->width);
+        const int scaledH = std::min<int>(static_cast<int>(internalResolutionPx), session->height);
+        if (!WebPPictureRescale(&pic, scaledW, scaledH) ||
+            !WebPPictureRescale(&pic, session->width, session->height)) {
+            WebPPictureFree(&pic);
+            session->last_error = "WebPPictureRescale falló.";
+            return false;
+        }
+    }
+
     WebPConfig config;
     if (!WebPConfigInit(&config)) {
         WebPPictureFree(&pic);
@@ -86,7 +105,13 @@ bool EncodeRgbaFrame(
     config.thread_level = 1;
     config.pass = std::clamp(static_cast<int>(pass), 1, 10);
     config.use_sharp_yuv = useSharpYuv ? 1 : 0;
-    config.preprocessing = 0;
+    config.sns_strength = std::clamp(static_cast<int>(snsStrength), 0, 100);
+    config.filter_strength = std::clamp(static_cast<int>(filterStrength), 0, 100);
+    config.filter_sharpness = std::clamp(static_cast<int>(filterSharpness), 0, 7);
+    config.filter_type = 1;
+    config.autofilter = autofilter ? 1 : 0;
+    config.preprocessing = std::clamp(static_cast<int>(preprocessing), 0, 7);
+    config.alpha_filtering = 2;
     config.exact = 0;
 
     if (!WebPValidateConfig(&config)) {
@@ -135,6 +160,9 @@ Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeCreateEnc
     enc_options.anim_params.bgcolor = 0x00000000u;
     enc_options.minimize_size = minimizeSize ? 1 : 0;
     enc_options.allow_mixed = allowMixed ? 1 : 0;
+    // Desactivar explícitamente keyframes intermedios para maximizar compresión inter-frame
+    enc_options.kmin = 0;
+    enc_options.kmax = 0;
 
     WebPAnimEncoder* enc = WebPAnimEncoderNew(width, height, &enc_options);
     if (enc == nullptr) {
@@ -161,7 +189,13 @@ Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeAddFrame(
     jboolean lossless,
     jint method,
     jint pass,
-    jboolean useSharpYuv
+    jboolean useSharpYuv,
+    jint snsStrength,
+    jint filterStrength,
+    jint filterSharpness,
+    jboolean autofilter,
+    jint preprocessing,
+    jint internalResolutionPx
 ) {
     auto* session = reinterpret_cast<EncoderSession*>(handle);
     if (session == nullptr || session->enc == nullptr || bitmap == nullptr || durationMs <= 0) {
@@ -235,7 +269,13 @@ Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeAddFrame(
         lossless,
         method,
         pass,
-        useSharpYuv
+        useSharpYuv,
+        snsStrength,
+        filterStrength,
+        filterSharpness,
+        autofilter,
+        preprocessing,
+        internalResolutionPx
     ) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -250,7 +290,13 @@ Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeAddRgbaBu
     jboolean lossless,
     jint method,
     jint pass,
-    jboolean useSharpYuv
+    jboolean useSharpYuv,
+    jint snsStrength,
+    jint filterStrength,
+    jint filterSharpness,
+    jboolean autofilter,
+    jint preprocessing,
+    jint internalResolutionPx
 ) {
     auto* session = reinterpret_cast<EncoderSession*>(handle);
     if (session == nullptr || session->enc == nullptr || directRgbaBuffer == nullptr || durationMs <= 0) {
@@ -274,7 +320,13 @@ Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeAddRgbaBu
         lossless,
         method,
         pass,
-        useSharpYuv
+        useSharpYuv,
+        snsStrength,
+        filterStrength,
+        filterSharpness,
+        autofilter,
+        preprocessing,
+        internalResolutionPx
     ) ? JNI_TRUE : JNI_FALSE;
 }
 

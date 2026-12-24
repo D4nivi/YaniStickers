@@ -10,6 +10,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 class AnimatedStickerEncoderTest {
@@ -124,24 +125,25 @@ class AnimatedStickerEncoderTest {
             initialBytes = initialBytes,
             startFps = 15,
             loopMultiplier = 1,
-        ) { schedule, quality ->
+        ) { schedule, quality, _ ->
             val simulatedBytes = (schedule.size * quality * 150f).roundToInt().coerceAtLeast(1024)
             ByteArray(simulatedBytes)
         }
 
         assertTrue("Se esperaba calidad > inicial ($initialQuality), fue ${selection.quality}", selection.quality > initialQuality)
         assertTrue(selection.quality >= 88f)
+        assertEquals(AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX, selection.internalResolutionPx)
         assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
         assertNull(selection.targetFps)
         assertFalse(selection.durationTrimmed)
     }
 
     @Test
-    fun searchBestScheduleAndQuality_dropsFpsInsteadOfCrushingQualityAndFindsHighQualityAtLowerFps() = runBlocking {
-        // 60 frames a 15 FPS (4 s): a 15 FPS incluso a q=28 supera 500 KB, pero a 12 FPS cabe con calidad alta (>50)
+    fun searchBestScheduleAndQuality_dropsFpsInsteadOfCrushingQualityAndFindsGoodQualityAt12Fps() = runBlocking {
+        // 60 frames a 15 FPS (4 s): a 15 FPS incluso a q=36 supera 500 KB, pero a 12 FPS (~49 frames) cabe en 512 px con buena calidad
         val durations = List(60) { 67 }
         val initialQuality = AnimatedStickerEncoder.estimateInitialQuality(durations.size)
-        val initialBytes = ByteArray(850 * 1024)
+        val initialBytes = ByteArray(760 * 1024)
 
         val selection = AnimatedStickerEncoder.searchBestScheduleAndQuality(
             baseDurations = durations,
@@ -149,23 +151,25 @@ class AnimatedStickerEncoderTest {
             initialBytes = initialBytes,
             startFps = 15,
             loopMultiplier = 1,
-        ) { schedule, quality ->
-            val bytesPerFrame = 5_000f + quality * 150f
+        ) { schedule, quality, internalResPx ->
+            val resFactor = (internalResPx.toFloat() / 512f).pow(1.4f)
+            val bytesPerFrame = (3_500f + quality * 145f) * resFactor
             ByteArray((schedule.size * bytesPerFrame).roundToInt().coerceAtLeast(1024))
         }
 
         assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
-        assertTrue("Al bajar FPS debe buscar calidad alta (> 50), no clavarse en 26: ${selection.quality}", selection.quality > 50f)
-        assertNotNull(selection.targetFps)
+        assertEquals(12, selection.targetFps)
+        assertEquals(AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX, selection.internalResolutionPx)
+        assertTrue("A 12 FPS debe encontrar calidad sólida (> 40), fue ${selection.quality}", selection.quality > 40f)
         assertFalse(selection.durationTrimmed)
     }
 
     @Test
     fun searchBestScheduleAndQuality_stepsDownSmoothlyTo15FpsBeforeJumpingTo12Fps() = runBlocking {
-        // 72 frames a 24 FPS (~3 s): a 24 FPS no cabe sobre q=28, pero a 15 FPS (~36 frames) cabe con buena calidad sin caer a 12 FPS
+        // 72 frames a 24 FPS (~3 s): a 24 y 18 FPS (~55 frames) no cabe sobre q=34, pero a 15 FPS (~46 frames) cabe con buena calidad
         val durations = List(72) { 42 }
         val initialQuality = AnimatedStickerEncoder.estimateInitialQuality(durations.size)
-        val initialBytes = ByteArray(820 * 1024)
+        val initialBytes = ByteArray(900 * 1024)
 
         val selection = AnimatedStickerEncoder.searchBestScheduleAndQuality(
             baseDurations = durations,
@@ -173,20 +177,22 @@ class AnimatedStickerEncoderTest {
             initialBytes = initialBytes,
             startFps = 24,
             loopMultiplier = 1,
-        ) { schedule, quality ->
-            val bytesPerFrame = 5_000f + quality * 150f
+        ) { schedule, quality, internalResPx ->
+            val resFactor = (internalResPx.toFloat() / 512f).pow(1.4f)
+            val bytesPerFrame = (4_500f + quality * 150f) * resFactor
             ByteArray((schedule.size * bytesPerFrame).roundToInt().coerceAtLeast(1024))
         }
 
         assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
-        assertTrue("Se esperaba un escalón intermedio (>= 15 FPS), fue ${selection.targetFps}", (selection.targetFps ?: 0) >= 15)
-        assertTrue(selection.quality >= 40f)
+        assertEquals(15, selection.targetFps)
+        assertEquals(AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX, selection.internalResolutionPx)
+        assertTrue("Se esperaba calidad >= 36 a 15 FPS, fue ${selection.quality}", selection.quality >= 36f)
         assertFalse(selection.durationTrimmed)
     }
 
     @Test
     fun searchBestScheduleAndQuality_usesFullFpsBinarySearchBeforeDroppingFpsWhenViable() = runBlocking {
-        // 30 frames a 15 FPS (2 s): a q=74 pesa 560 KB, pero a q=58 cabe en ~470 KB sin bajar FPS
+        // 30 frames a 15 FPS (2 s): a q=74 pesa 560 KB, pero a q=58 cabe en ~470 KB sin bajar FPS ni resolución
         val durations = List(30) { 67 }
         val initialQuality = AnimatedStickerEncoder.estimateInitialQuality(durations.size)
         val initialBytes = ByteArray(560 * 1024)
@@ -197,14 +203,99 @@ class AnimatedStickerEncoderTest {
             initialBytes = initialBytes,
             startFps = 15,
             loopMultiplier = 1,
-        ) { schedule, quality ->
+        ) { schedule, quality, _ ->
             val simulatedBytes = (schedule.size * quality * 265f).roundToInt().coerceAtLeast(1024)
             ByteArray(simulatedBytes)
         }
 
         assertNull(selection.targetFps)
+        assertEquals(AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX, selection.internalResolutionPx)
         assertFalse(selection.durationTrimmed)
         assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
         assertTrue("Se esperaba calidad cercana al óptimo (~58..64), fue ${selection.quality}", selection.quality in 52f..66f)
+    }
+
+    @Test
+    fun searchBestScheduleAndQuality_usesSoftInternalResolutionBeforeDroppingToLowFpsOrTrimming() = runBlocking {
+        // 60 frames a 15 FPS (4 s) muy complejo: a 512 px no cabe ni a 12 FPS, pero a 384 px cabe a 12 FPS con buena calidad
+        val durations = List(60) { 67 }
+        val initialQuality = AnimatedStickerEncoder.estimateInitialQuality(durations.size)
+        val initialBytes = ByteArray(1_050 * 1024)
+
+        val selection = AnimatedStickerEncoder.searchBestScheduleAndQuality(
+            baseDurations = durations,
+            initialQuality = initialQuality,
+            initialBytes = initialBytes,
+            startFps = 15,
+            loopMultiplier = 1,
+        ) { schedule, quality, internalResPx ->
+            val resFactor = (internalResPx.toFloat() / 512f).pow(1.4f)
+            val bytesPerFrame = (7_200f + quality * 145f) * resFactor
+            ByteArray((schedule.size * bytesPerFrame).roundToInt().coerceAtLeast(1024))
+        }
+
+        assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+        assertEquals(AnimatedStickerEncoder.MEDIUM_INTERNAL_RESOLUTION_PX, selection.internalResolutionPx)
+        assertEquals(12, selection.targetFps)
+        assertTrue("Con 384 px a 12 FPS debe mantener calidad alta (>= 45), fue ${selection.quality}", selection.quality >= 45f)
+        assertFalse("No debe recortar duración si 384 px resuelve el tamaño", selection.durationTrimmed)
+    }
+
+    @Test
+    fun searchBestScheduleAndQuality_trimsDurationOnlyAsAbsoluteLastResortAndPrunesFast() = runBlocking {
+        // 80 frames a 10 FPS (8 s) extremadamente ruidoso: ni 320 px a 6 FPS en duración completa cabe
+        val durations = List(80) { 100 }
+        val initialQuality = AnimatedStickerEncoder.estimateInitialQuality(durations.size)
+        val initialBytes = ByteArray(2_400 * 1024)
+        var attempts = 0
+
+        val selection = AnimatedStickerEncoder.searchBestScheduleAndQuality(
+            baseDurations = durations,
+            initialQuality = initialQuality,
+            initialBytes = initialBytes,
+            startFps = 10,
+            loopMultiplier = 1,
+        ) { schedule, quality, internalResPx ->
+            attempts++
+            val resFactor = (internalResPx.toFloat() / 512f).pow(1.2f)
+            val bytesPerFrame = (18_000f + quality * 220f) * resFactor
+            ByteArray((schedule.size * bytesPerFrame).roundToInt().coerceAtLeast(1024))
+        }
+
+        assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+        assertTrue("Solo como último recurso debe recortar duración", selection.durationTrimmed)
+        assertEquals(AnimatedStickerEncoder.COMPACT_INTERNAL_RESOLUTION_PX, selection.internalResolutionPx)
+        assertTrue("El recorte debe dejar la duración por debajo de los 8 s originales", selection.schedule.sumOf { it.outputDurationMs } < 8_000)
+        assertTrue("La predicción entre etapas debe descartar etapas inviables en pocos intentos (fueron $attempts)", attempts <= 18)
+    }
+
+    @Test
+    fun refineFinalEncode_upgradesQualityWhenFinalProfileHasHeadroomAndStepsDownOnOverflow() = runBlocking {
+        val schedule = listOf(SampledSourceFrame(0, 100), SampledSourceFrame(1, 100))
+        val selection = AnimatedSearchSelection(
+            schedule = schedule,
+            quality = 55f,
+            bytes = ByteArray(460 * 1024),
+            targetFps = 12,
+            durationTrimmed = false,
+            internalResolutionPx = AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX,
+        )
+
+        // Caso 1: FINAL_PROFILE comprime mucho mejor (360 KB) -> debe intentar subir calidad aprovechando margen
+        val upgraded = AnimatedStickerEncoder.refineFinalEncode(selection) { quality ->
+            val size = (360 * 1024 * (quality / 55f)).roundToInt()
+            ByteArray(size)
+        }
+        assertTrue("Debe subir calidad por encima de 55 cuando hay margen, fue ${upgraded.second}", upgraded.second > 55f)
+        assertTrue(upgraded.first.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+
+        // Caso 2: sharp_yuv sube el tamaño ligeramente sobre 500 KB (520 KB) -> debe bajar pocos puntos y quedarse en FINAL_PROFILE
+        val stepped = AnimatedStickerEncoder.refineFinalEncode(selection) { quality ->
+            val size = (520 * 1024 * (quality / 55f)).roundToInt()
+            ByteArray(size)
+        }
+        assertTrue("Debe bajar calidad de 55 para caber en perfil final, fue ${stepped.second}", stepped.second < 55f)
+        assertTrue(stepped.first.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+        assertTrue("No debe caer al resultado rápido si el ajuste fino cabe", stepped.first !== selection.bytes)
     }
 }

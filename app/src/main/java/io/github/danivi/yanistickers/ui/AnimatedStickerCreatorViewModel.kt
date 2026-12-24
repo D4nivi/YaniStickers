@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -58,6 +59,7 @@ data class AnimatedStickerCreatorUiState(
     val isProbingAudio: Boolean = false,
     val audioSelection: StickerAudioSelection = StickerAudioSelection.None,
     val saved: Boolean = false,
+    val savedNotice: String? = null,
     val message: String? = null,
 ) {
     val isVideoSource: Boolean
@@ -622,12 +624,28 @@ class AnimatedStickerCreatorViewModel(
                     }
                 }
 
+                val trimNotice = if (encoded.durationTrimmed) {
+                    val secondsText = String.format(
+                        Locale.forLanguageTag("es-ES"),
+                        "%.1f",
+                        encoded.totalDurationMs / 1000.0,
+                    )
+                    if (encodedAudio != null) {
+                        "El sticker y su audio se recortaron a $secondsText s para no superar los 500 KB de WhatsApp."
+                    } else {
+                        "La duración se recortó a $secondsText s para no superar los 500 KB de WhatsApp."
+                    }
+                } else {
+                    null
+                }
+
                 _uiState.update {
                     it.copy(
                         isSaving = false,
                         saveProgress = 1f,
                         saveStatus = "",
                         saved = true,
+                        savedNotice = trimNotice,
                     )
                 }
             } catch (cancelled: CancellationException) {
@@ -658,7 +676,7 @@ class AnimatedStickerCreatorViewModel(
     }
 
     fun consumeSaved() {
-        _uiState.update { it.copy(saved = false) }
+        _uiState.update { it.copy(saved = false, savedNotice = null) }
     }
 
     fun consumeMessage() {

@@ -263,6 +263,12 @@ class PackEditorViewModel(
         }
     }
 
+    fun showMessage(text: String) {
+        if (text.isNotBlank()) {
+            _uiState.update { it.copy(message = text) }
+        }
+    }
+
     fun consumeMessage() {
         _uiState.update { it.copy(message = null) }
     }

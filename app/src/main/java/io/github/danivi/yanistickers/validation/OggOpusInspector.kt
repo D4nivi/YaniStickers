@@ -2,6 +2,7 @@ package io.github.danivi.yanistickers.validation
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 
 /**
  * Metadatos técnicos extraídos de la estructura binaria de un archivo de audio Ogg Opus (`.opus`).
@@ -52,10 +53,31 @@ object OggOpusInspector {
         r
     }
 
-    fun inspect(file: File): InspectedOggOpusInfo? {
+    private const val HEADER_PROBE_BYTES = 36
+
+    fun inspect(
+        file: File,
+        maxBytesToRead: Long = Long.MAX_VALUE,
+    ): InspectedOggOpusInfo? {
         if (!file.isFile) return null
         val size = file.length()
-        if (size < MIN_OGG_OPUS_BYTES) return null
+        if (size < MIN_OGG_OPUS_BYTES || size > maxBytesToRead) return null
+        // Comprobar primero la cabecera (36 B) antes de leer el archivo completo en memoria
+        val header = ByteArray(HEADER_PROBE_BYTES)
+        val headerRead = runCatching {
+            FileInputStream(file).use { input ->
+                var total = 0
+                while (total < HEADER_PROBE_BYTES) {
+                    val read = input.read(header, total, HEADER_PROBE_BYTES - total)
+                    if (read <= 0) break
+                    total += read
+                }
+                total
+            }
+        }.getOrNull() ?: return null
+        if (headerRead < HEADER_PROBE_BYTES) return null
+        if (!matchesAscii(header, 0, "OggS") || !matchesAscii(header, 28, "OpusHead")) return null
+
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         return inspectBytes(bytes, size)
     }

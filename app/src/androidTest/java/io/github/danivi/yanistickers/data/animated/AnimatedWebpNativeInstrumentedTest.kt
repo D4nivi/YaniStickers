@@ -37,8 +37,7 @@ class AnimatedWebpNativeInstrumentedTest {
                         bitmap = frameBitmap,
                         durationMs = 100,
                         quality = 75f,
-                        lossless = false,
-                        method = 3,
+                        config = WebpFrameEncodeConfig(lossless = false, method = 3),
                     )
                 }
                 encoder.finish()
@@ -90,7 +89,12 @@ class AnimatedWebpNativeInstrumentedTest {
                     directRgba.put(0xFF.toByte())
                 }
                 directRgba.rewind()
-                encoder.addRgbaBufferFrame(directRgba, durationMs = 80, quality = 60f, method = 1)
+                encoder.addRgbaBufferFrame(
+                    directRgbaBuffer = directRgba,
+                    durationMs = 80,
+                    quality = 60f,
+                    config = WebpFrameEncodeConfig(method = 1),
+                )
             }
             encoder.finish()
         }

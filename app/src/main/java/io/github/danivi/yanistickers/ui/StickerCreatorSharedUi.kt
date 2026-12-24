@@ -75,6 +75,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.danivi.yanistickers.R
 import io.github.danivi.yanistickers.data.image.FramingMode
 import io.github.danivi.yanistickers.data.image.FramingSnapGuides
@@ -436,6 +439,130 @@ fun AdvancedStickerMetadataCard(
 }
 
 /**
+ * Controlador reutilizable de previsualización de audio con preparación asíncrona (`prepareAsync`)
+ * y detención automática al pasar la app a segundo plano (`ON_PAUSE`/`ON_STOP`) o salir de pantalla.
+ */
+class AudioPreviewPlayerController internal constructor(
+    private val onPlayingChangedProvider: () -> ((Boolean) -> Unit),
+) {
+    var isPlaying by mutableStateOf(false)
+        private set
+
+    private var activePlayer: MediaPlayer? = null
+    private var prepared = false
+    private var generation = 0L
+
+    fun play(
+        file: File,
+        onPlaybackStarted: () -> Unit = {},
+    ) {
+        stop()
+        val myGen = ++generation
+        val player = MediaPlayer()
+        activePlayer = player
+        prepared = false
+
+        val queued = runCatching {
+            player.setDataSource(file.absolutePath)
+            player.setOnPreparedListener { mp ->
+                if (activePlayer !== mp || generation != myGen) {
+                    runCatching { mp.release() }
+                    return@setOnPreparedListener
+                }
+                prepared = true
+                runCatching {
+                    onPlaybackStarted()
+                    mp.start()
+                }.onFailure {
+                    stop()
+                }
+            }
+            player.setOnCompletionListener { mp ->
+                if (activePlayer === mp) {
+                    releaseCurrent()
+                } else {
+                    runCatching { mp.release() }
+                }
+            }
+            player.setOnErrorListener { mp, _, _ ->
+                if (activePlayer === mp) {
+                    releaseCurrent()
+                } else {
+                    runCatching { mp.release() }
+                }
+                true
+            }
+            player.prepareAsync()
+            true
+        }.getOrDefault(false)
+
+        if (queued) {
+            setPlayingState(true)
+        } else {
+            releaseCurrent()
+        }
+    }
+
+    fun stop() {
+        generation++
+        releaseCurrent()
+    }
+
+    private fun releaseCurrent() {
+        val player = activePlayer
+        activePlayer = null
+        val wasPrepared = prepared
+        prepared = false
+        if (player != null) {
+            runCatching {
+                if (wasPrepared && player.isPlaying) {
+                    player.stop()
+                }
+            }
+            runCatching { player.release() }
+        }
+        setPlayingState(false)
+    }
+
+    private fun setPlayingState(playing: Boolean) {
+        if (isPlaying != playing) {
+            isPlaying = playing
+            onPlayingChangedProvider().invoke(playing)
+        }
+    }
+}
+
+/**
+ * Crea y vincula un [AudioPreviewPlayerController] al ciclo de vida actual y a [key].
+ */
+@Composable
+fun rememberAudioPreviewPlayer(
+    key: Any?,
+    onPlayingChanged: (Boolean) -> Unit = {},
+): AudioPreviewPlayerController {
+    val latestOnPlayingChanged by rememberUpdatedState(onPlayingChanged)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val controller = remember(key) {
+        AudioPreviewPlayerController(onPlayingChangedProvider = { latestOnPlayingChanged })
+    }
+
+    DisposableEffect(controller, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                controller.stop()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            controller.stop()
+        }
+    }
+
+    return controller
+}
+
+/**
  * Origen de audio opcional elegido durante la creación de un sticker estático o animado.
  */
 sealed interface StickerAudioSelection {
@@ -469,70 +596,15 @@ fun StickerAudioCard(
     val safeMaxMs = maxDurationMs.coerceIn(1L, PackValidator.MAX_SOUND_DURATION_MS)
     val willTrimExternal = externalProbe != null && externalProbe.durationMs > safeMaxMs
 
-    var isPreviewPlaying by remember(externalProbe?.sourceFile?.absolutePath) { mutableStateOf(false) }
-    var previewPlayer by remember(externalProbe?.sourceFile?.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
-
-    fun stopPreview() {
-        runCatching {
-            previewPlayer?.stop()
-            previewPlayer?.release()
-        }
-        previewPlayer = null
-        if (isPreviewPlaying) {
-            isPreviewPlaying = false
-            onPreviewPlayingChanged(false)
-        }
-    }
-
-    fun startPreview(file: File) {
-        stopPreview()
-        val player = MediaPlayer()
-        val started = runCatching {
-            player.setDataSource(file.absolutePath)
-            player.setOnCompletionListener {
-                runCatching { it.release() }
-                if (previewPlayer === it) {
-                    previewPlayer = null
-                }
-                isPreviewPlaying = false
-                onPreviewPlayingChanged(false)
-            }
-            player.setOnErrorListener { mp, _, _ ->
-                runCatching { mp.release() }
-                if (previewPlayer === mp) {
-                    previewPlayer = null
-                }
-                isPreviewPlaying = false
-                onPreviewPlayingChanged(false)
-                true
-            }
-            player.prepare()
-            player.start()
-            true
-        }.getOrDefault(false)
-        if (started) {
-            previewPlayer = player
-            isPreviewPlaying = true
-            onPreviewPlayingChanged(true)
-        } else {
-            runCatching { player.release() }
-        }
-    }
-
-    DisposableEffect(externalProbe?.sourceFile?.absolutePath) {
-        onDispose {
-            runCatching { previewPlayer?.release() }
-            previewPlayer = null
-            if (isPreviewPlaying) {
-                isPreviewPlaying = false
-                onPreviewPlayingChanged(false)
-            }
-        }
-    }
+    val audioPlayer = rememberAudioPreviewPlayer(
+        key = externalProbe?.sourceFile?.absolutePath,
+        onPlayingChanged = onPreviewPlayingChanged,
+    )
+    val isPreviewPlaying = audioPlayer.isPlaying
 
     LaunchedEffect(enabled) {
-        if (!enabled && isPreviewPlaying) {
-            stopPreview()
+        if (!enabled && audioPlayer.isPlaying) {
+            audioPlayer.stop()
         }
     }
 
@@ -622,7 +694,7 @@ fun StickerAudioCard(
                             Switch(
                                 checked = selection is StickerAudioSelection.VideoTrack,
                                 onCheckedChange = { checked ->
-                                    stopPreview()
+                                    audioPlayer.stop()
                                     onToggleVideoAudio(checked)
                                 },
                                 enabled = enabled && !isProbingAudio,
@@ -677,9 +749,9 @@ fun StickerAudioCard(
                             IconButton(
                                 onClick = {
                                     if (isPreviewPlaying) {
-                                        stopPreview()
+                                        audioPlayer.stop()
                                     } else {
-                                        startPreview(externalProbe.sourceFile)
+                                        audioPlayer.play(externalProbe.sourceFile)
                                     }
                                 },
                                 enabled = enabled && !isProbingAudio,
@@ -701,7 +773,7 @@ fun StickerAudioCard(
                             }
                             IconButton(
                                 onClick = {
-                                    stopPreview()
+                                    audioPlayer.stop()
                                     onClearAudio()
                                 },
                                 enabled = enabled && !isProbingAudio,
@@ -732,7 +804,7 @@ fun StickerAudioCard(
 
                     OutlinedButton(
                         onClick = {
-                            stopPreview()
+                            audioPlayer.stop()
                             onPickExternalAudio()
                         },
                         enabled = enabled && !isProbingAudio,

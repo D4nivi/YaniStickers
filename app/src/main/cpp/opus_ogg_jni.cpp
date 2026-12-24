@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -183,23 +184,23 @@ Java_io_github_danivi_yanistickers_data_audio_NativeOpusEncoder_nativeEncodeMono
     }
 
     int opusErr = OPUS_OK;
-    OpusEncoder* encoder = opus_encoder_create(kSampleRate, kChannels, OPUS_APPLICATION_AUDIO, &opusErr);
-    if (encoder == nullptr || opusErr != OPUS_OK) {
+    std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)> encoder(
+        opus_encoder_create(kSampleRate, kChannels, OPUS_APPLICATION_AUDIO, &opusErr),
+        &opus_encoder_destroy
+    );
+    if (!encoder || opusErr != OPUS_OK) {
         __android_log_print(ANDROID_LOG_ERROR, kLogTag, "opus_encoder_create falló: %d", opusErr);
-        if (encoder != nullptr) {
-            opus_encoder_destroy(encoder);
-        }
         return nullptr;
     }
 
     const opus_int32 clampedBitrate = std::clamp(static_cast<opus_int32>(bitrateBps), 6000, 128000);
-    opus_encoder_ctl(encoder, OPUS_SET_BITRATE(clampedBitrate));
-    opus_encoder_ctl(encoder, OPUS_SET_VBR(1));
-    opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY(8));
-    opus_encoder_ctl(encoder, OPUS_SET_SIGNAL(OPUS_AUTO));
+    opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(clampedBitrate));
+    opus_encoder_ctl(encoder.get(), OPUS_SET_VBR(1));
+    opus_encoder_ctl(encoder.get(), OPUS_SET_COMPLEXITY(8));
+    opus_encoder_ctl(encoder.get(), OPUS_SET_SIGNAL(OPUS_AUTO));
 
     opus_int32 lookahead = 0;
-    if (opus_encoder_ctl(encoder, OPUS_GET_LOOKAHEAD(&lookahead)) != OPUS_OK || lookahead < 0) {
+    if (opus_encoder_ctl(encoder.get(), OPUS_GET_LOOKAHEAD(&lookahead)) != OPUS_OK || lookahead < 0) {
         lookahead = 312;
     }
     const uint16_t preSkip = static_cast<uint16_t>(std::min<opus_int32>(lookahead, 65535));
@@ -246,7 +247,7 @@ Java_io_github_danivi_yanistickers_data_audio_NativeOpusEncoder_nativeEncodeMono
         }
 
         const opus_int32 encodedLen = opus_encode(
-            encoder,
+            encoder.get(),
             frameBuf.data(),
             kFrameSamples,
             packetBuf.data(),
@@ -254,7 +255,6 @@ Java_io_github_danivi_yanistickers_data_audio_NativeOpusEncoder_nativeEncodeMono
         );
         if (encodedLen <= 0) {
             __android_log_print(ANDROID_LOG_ERROR, kLogTag, "opus_encode falló: %d", encodedLen);
-            opus_encoder_destroy(encoder);
             return nullptr;
         }
 
@@ -299,7 +299,7 @@ Java_io_github_danivi_yanistickers_data_audio_NativeOpusEncoder_nativeEncodeMono
         }
     }
 
-    opus_encoder_destroy(encoder);
+    encoder.reset();
 
     jbyteArray out = env->NewByteArray(static_cast<jsize>(oggOutput.size()));
     if (out != nullptr && !oggOutput.empty()) {

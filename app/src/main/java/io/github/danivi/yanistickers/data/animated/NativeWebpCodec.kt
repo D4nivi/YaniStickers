@@ -5,6 +5,22 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 
 /**
+ * Parámetros de compresión por frame para `libwebp` agrupados para evitar listas largas de argumentos.
+ */
+data class WebpFrameEncodeConfig(
+    val lossless: Boolean = false,
+    val method: Int = 1,
+    val pass: Int = 1,
+    val useSharpYuv: Boolean = false,
+    val snsStrength: Int = 70,
+    val filterStrength: Int = 40,
+    val filterSharpness: Int = 2,
+    val autofilter: Boolean = true,
+    val preprocessing: Int = 1,
+    val internalResolutionPx: Int = 0,
+)
+
+/**
  * Puente JNI fino hacia `libwebp` (`WebPAnimEncoder` y `WebPAnimDecoder`) para codificar y
  * decodificar WebP animado frame a frame sin cargar toda la animación en memoria nativa.
  */
@@ -42,16 +58,7 @@ object NativeWebpCodec {
             bitmap: Bitmap,
             durationMs: Int,
             quality: Float,
-            lossless: Boolean = false,
-            method: Int = 1,
-            pass: Int = 1,
-            useSharpYuv: Boolean = false,
-            snsStrength: Int = 70,
-            filterStrength: Int = 40,
-            filterSharpness: Int = 2,
-            autofilter: Boolean = true,
-            preprocessing: Int = 1,
-            internalResolutionPx: Int = 0,
+            config: WebpFrameEncodeConfig = WebpFrameEncodeConfig(),
         ) {
             check(!closed && handle != 0L) { "El codificador WebP ya fue cerrado." }
             val ok = nativeAddFrame(
@@ -59,16 +66,16 @@ object NativeWebpCodec {
                 bitmap = bitmap,
                 durationMs = durationMs,
                 quality = quality,
-                lossless = lossless,
-                method = method,
-                pass = pass,
-                useSharpYuv = useSharpYuv,
-                snsStrength = snsStrength,
-                filterStrength = filterStrength,
-                filterSharpness = filterSharpness,
-                autofilter = autofilter,
-                preprocessing = preprocessing,
-                internalResolutionPx = internalResolutionPx,
+                lossless = config.lossless,
+                method = config.method,
+                pass = config.pass,
+                useSharpYuv = config.useSharpYuv,
+                snsStrength = config.snsStrength,
+                filterStrength = config.filterStrength,
+                filterSharpness = config.filterSharpness,
+                autofilter = config.autofilter,
+                preprocessing = config.preprocessing,
+                internalResolutionPx = config.internalResolutionPx,
             )
             if (!ok) {
                 val detail = nativeGetLastError(handle) ?: "Error al añadir frame WebP."
@@ -80,16 +87,7 @@ object NativeWebpCodec {
             directRgbaBuffer: ByteBuffer,
             durationMs: Int,
             quality: Float,
-            lossless: Boolean = false,
-            method: Int = 1,
-            pass: Int = 1,
-            useSharpYuv: Boolean = false,
-            snsStrength: Int = 70,
-            filterStrength: Int = 40,
-            filterSharpness: Int = 2,
-            autofilter: Boolean = true,
-            preprocessing: Int = 1,
-            internalResolutionPx: Int = 0,
+            config: WebpFrameEncodeConfig = WebpFrameEncodeConfig(),
         ) {
             check(!closed && handle != 0L) { "El codificador WebP ya fue cerrado." }
             val ok = nativeAddRgbaBufferFrame(
@@ -97,16 +95,16 @@ object NativeWebpCodec {
                 directRgbaBuffer = directRgbaBuffer,
                 durationMs = durationMs,
                 quality = quality,
-                lossless = lossless,
-                method = method,
-                pass = pass,
-                useSharpYuv = useSharpYuv,
-                snsStrength = snsStrength,
-                filterStrength = filterStrength,
-                filterSharpness = filterSharpness,
-                autofilter = autofilter,
-                preprocessing = preprocessing,
-                internalResolutionPx = internalResolutionPx,
+                lossless = config.lossless,
+                method = config.method,
+                pass = config.pass,
+                useSharpYuv = config.useSharpYuv,
+                snsStrength = config.snsStrength,
+                filterStrength = config.filterStrength,
+                filterSharpness = config.filterSharpness,
+                autofilter = config.autofilter,
+                preprocessing = config.preprocessing,
+                internalResolutionPx = config.internalResolutionPx,
             )
             if (!ok) {
                 val detail = nativeGetLastError(handle) ?: "Error al añadir buffer RGBA WebP."

@@ -48,7 +48,22 @@ data class DecodedPcmAudio(
     val pcm48kMono: ShortArray,
     val durationMs: Long,
     val wasTrimmed: Boolean,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DecodedPcmAudio) return false
+        return durationMs == other.durationMs &&
+            wasTrimmed == other.wasTrimmed &&
+            pcm48kMono.contentEquals(other.pcm48kMono)
+    }
+
+    override fun hashCode(): Int {
+        var result = pcm48kMono.contentHashCode()
+        result = 31 * result + durationMs.hashCode()
+        result = 31 * result + wasTrimmed.hashCode()
+        return result
+    }
+}
 
 /**
  * Extrae y decodifica pistas de audio de archivos multimedia y vídeos mediante APIs nativas de Android
@@ -108,41 +123,52 @@ object AudioTrackExtractor {
             .takeIf { it.length in 1..6 && it.all(Char::isLetterOrDigit) }
         val suffix = if (ext != null) ".$ext" else ""
         val tempFile = File(sessionDir, "audio_${System.nanoTime()}$suffix")
-        copyUriToFile(context, uri, tempFile)
+        try {
+            copyUriToFile(context, uri, tempFile)
 
-        val fileSize = tempFile.length()
-        require(fileSize > 0L) { "El archivo de audio seleccionado está vacío." }
+            val fileSize = tempFile.length()
+            require(fileSize > 0L) { "El archivo de audio seleccionado está vacío." }
 
-        val inspectedOpus = OggOpusInspector.inspect(tempFile)
-        val extractorDurationMs = probeAudioTrackDurationMs(tempFile)
-        val retrieverDurationMs = if (extractorDurationMs == null || extractorDurationMs <= 0L) {
-            probeDurationWithRetriever(tempFile)
-        } else {
-            null
+            // Solo inspeccionar Ogg Opus completo si entra en el presupuesto de passthrough (≤ 256 KB)
+            val inspectedOpus = OggOpusInspector.inspect(
+                file = tempFile,
+                maxBytesToRead = PackValidator.MAX_SOUND_BYTES,
+            )
+            val extractorDurationMs = probeAudioTrackDurationMs(tempFile)
+            val retrieverDurationMs = if (extractorDurationMs == null || extractorDurationMs <= 0L) {
+                probeDurationWithRetriever(tempFile)
+            } else {
+                null
+            }
+
+            val resolvedDurationMs = when {
+                inspectedOpus != null && inspectedOpus.durationMs > 0L -> inspectedOpus.durationMs
+                extractorDurationMs != null && extractorDurationMs > 0L -> extractorDurationMs
+                retrieverDurationMs != null && retrieverDurationMs > 0L -> retrieverDurationMs
+                else -> 0L
+            }
+
+            val hasPlayableAudio = inspectedOpus != null ||
+                extractorDurationMs != null ||
+                hasAudioTrack(tempFile)
+            require(hasPlayableAudio) {
+                "El archivo seleccionado no contiene una pista de audio compatible."
+            }
+            require(resolvedDurationMs > 0L) {
+                "No se pudo determinar la duración del archivo de audio seleccionado."
+            }
+
+            return ProbedAudioSource(
+                sourceFile = tempFile,
+                displayName = displayName,
+                durationMs = resolvedDurationMs,
+                fileSizeBytes = fileSize,
+                inspectedOpus = inspectedOpus,
+            )
+        } catch (t: Throwable) {
+            tempFile.delete()
+            throw t
         }
-
-        val resolvedDurationMs = when {
-            inspectedOpus != null && inspectedOpus.durationMs > 0L -> inspectedOpus.durationMs
-            extractorDurationMs != null && extractorDurationMs > 0L -> extractorDurationMs
-            retrieverDurationMs != null && retrieverDurationMs > 0L -> retrieverDurationMs
-            else -> 0L
-        }
-
-        val hasPlayableAudio = inspectedOpus != null || hasAudioTrack(tempFile)
-        require(hasPlayableAudio) {
-            "El archivo seleccionado no contiene una pista de audio compatible."
-        }
-        require(resolvedDurationMs > 0L) {
-            "No se pudo determinar la duración del archivo de audio seleccionado."
-        }
-
-        return ProbedAudioSource(
-            sourceFile = tempFile,
-            displayName = displayName,
-            durationMs = resolvedDurationMs,
-            fileSizeBytes = fileSize,
-            inspectedOpus = inspectedOpus,
-        )
     }
 
     /**
@@ -155,6 +181,7 @@ object AudioTrackExtractor {
         endMs: Long? = null,
         speedMultiplier: Float = FrameSamplingPlanner.DEFAULT_SPEED_MULTIPLIER,
         maxOutputDurationMs: Long = PackValidator.MAX_SOUND_DURATION_MS,
+        loopMultiplier: Int = 1,
     ): DecodedPcmAudio {
         require(sourceFile.isFile) { "No se encontró el archivo de audio de origen." }
         val safeStartMs = startMs.coerceAtLeast(0L)
@@ -359,6 +386,7 @@ object AudioTrackExtractor {
                 speedMultiplier = safeSpeed,
                 maxDurationMs = safeMaxOutMs,
                 forceFadeOut = wasTrimmed,
+                loopMultiplier = loopMultiplier,
             )
             require(pcm16.isNotEmpty()) {
                 "El audio resultante está vacío."
@@ -402,10 +430,14 @@ object AudioTrackExtractor {
                     var sum = 0f
                     var pos = baseOffset + frame * frameBytes
                     for (ch in 0 until channelCount) {
-                        sum += buffer.getFloat(pos)
+                        val sample = buffer.getFloat(pos)
+                        if (sample.isFinite()) {
+                            sum += sample
+                        }
                         pos += 4
                     }
-                    out.add((sum * invChannels).coerceIn(-1f, 1f))
+                    val mono = sum * invChannels
+                    out.add(if (mono.isFinite()) mono.coerceIn(-1f, 1f) else 0f)
                 }
             }
             AudioFormat.ENCODING_PCM_8BIT -> {

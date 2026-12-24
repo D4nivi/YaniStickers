@@ -31,9 +31,41 @@ data class EncodedAnimatedWebpResult(
     val recompressed: Boolean,
     val durationTrimmed: Boolean,
     val internalResolutionPx: Int = PackValidator.STICKER_DIMENSION_PX,
+    val loopMultiplier: Int = 1,
 ) {
     val sizeBytes: Long
         get() = bytes.size.toLong()
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is EncodedAnimatedWebpResult) return false
+        return width == other.width &&
+            height == other.height &&
+            frameCount == other.frameCount &&
+            totalDurationMs == other.totalDurationMs &&
+            quality == other.quality &&
+            targetFps == other.targetFps &&
+            recompressed == other.recompressed &&
+            durationTrimmed == other.durationTrimmed &&
+            internalResolutionPx == other.internalResolutionPx &&
+            loopMultiplier == other.loopMultiplier &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = bytes.contentHashCode()
+        result = 31 * result + width
+        result = 31 * result + height
+        result = 31 * result + frameCount
+        result = 31 * result + totalDurationMs.hashCode()
+        result = 31 * result + quality.hashCode()
+        result = 31 * result + (targetFps ?: 0)
+        result = 31 * result + recompressed.hashCode()
+        result = 31 * result + durationTrimmed.hashCode()
+        result = 31 * result + internalResolutionPx
+        result = 31 * result + loopMultiplier
+        return result
+    }
 }
 
 /**
@@ -88,16 +120,9 @@ internal class RawRgbaSequenceReader(
  * Perfil de parámetros de `libwebp` para equilibrar velocidad en exploración y máxima nitidez final.
  */
 internal data class WebpEncodeProfile(
-    val method: Int,
-    val pass: Int,
-    val useSharpYuv: Boolean,
+    val frameConfig: WebpFrameEncodeConfig,
     val minimizeSize: Boolean,
     val allowMixed: Boolean,
-    val snsStrength: Int,
-    val filterStrength: Int,
-    val filterSharpness: Int,
-    val autofilter: Boolean,
-    val preprocessing: Int,
 )
 
 /**
@@ -111,7 +136,28 @@ internal data class AnimatedSearchSelection(
     val targetFps: Int?,
     val durationTrimmed: Boolean,
     val internalResolutionPx: Int = PackValidator.STICKER_DIMENSION_PX,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AnimatedSearchSelection) return false
+        return schedule == other.schedule &&
+            quality == other.quality &&
+            targetFps == other.targetFps &&
+            durationTrimmed == other.durationTrimmed &&
+            internalResolutionPx == other.internalResolutionPx &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = schedule.hashCode()
+        result = 31 * result + quality.hashCode()
+        result = 31 * result + bytes.contentHashCode()
+        result = 31 * result + (targetFps ?: 0)
+        result = 31 * result + durationTrimmed.hashCode()
+        result = 31 * result + internalResolutionPx
+        return result
+    }
+}
 
 /**
  * Codifica stickers animados a WebP (`512×512`, `≤ 500 KB`, `≤ 10 s`) mediante `libwebp` nativo,
@@ -145,29 +191,37 @@ object AnimatedStickerEncoder {
     private const val MAX_AUTO_LOOPS = 5
 
     private val SEARCH_PROFILE = WebpEncodeProfile(
-        method = SEARCH_WEBP_METHOD,
-        pass = 1,
-        useSharpYuv = false,
+        frameConfig = WebpFrameEncodeConfig(
+            lossless = false,
+            method = SEARCH_WEBP_METHOD,
+            pass = 1,
+            useSharpYuv = false,
+            snsStrength = DEFAULT_SNS_STRENGTH,
+            filterStrength = DEFAULT_FILTER_STRENGTH,
+            filterSharpness = DEFAULT_FILTER_SHARPNESS,
+            autofilter = true,
+            preprocessing = DEFAULT_PREPROCESSING,
+            internalResolutionPx = 0,
+        ),
         minimizeSize = true,
         allowMixed = false,
-        snsStrength = DEFAULT_SNS_STRENGTH,
-        filterStrength = DEFAULT_FILTER_STRENGTH,
-        filterSharpness = DEFAULT_FILTER_SHARPNESS,
-        autofilter = true,
-        preprocessing = DEFAULT_PREPROCESSING,
     )
 
     private val FINAL_PROFILE = WebpEncodeProfile(
-        method = FINAL_WEBP_METHOD,
-        pass = FINAL_WEBP_PASS,
-        useSharpYuv = true,
+        frameConfig = WebpFrameEncodeConfig(
+            lossless = false,
+            method = FINAL_WEBP_METHOD,
+            pass = FINAL_WEBP_PASS,
+            useSharpYuv = true,
+            snsStrength = DEFAULT_SNS_STRENGTH,
+            filterStrength = DEFAULT_FILTER_STRENGTH,
+            filterSharpness = DEFAULT_FILTER_SHARPNESS,
+            autofilter = true,
+            preprocessing = DEFAULT_PREPROCESSING,
+            internalResolutionPx = 0,
+        ),
         minimizeSize = true,
         allowMixed = false,
-        snsStrength = DEFAULT_SNS_STRENGTH,
-        filterStrength = DEFAULT_FILTER_STRENGTH,
-        filterSharpness = DEFAULT_FILTER_SHARPNESS,
-        autofilter = true,
-        preprocessing = DEFAULT_PREPROCESSING,
     )
 
     /**
@@ -312,16 +366,7 @@ object AnimatedStickerEncoder {
                             directRgbaBuffer = directRgbaBuffer,
                             durationMs = durationMs,
                             quality = initialQuality,
-                            lossless = false,
-                            method = SEARCH_PROFILE.method,
-                            pass = SEARCH_PROFILE.pass,
-                            useSharpYuv = SEARCH_PROFILE.useSharpYuv,
-                            snsStrength = SEARCH_PROFILE.snsStrength,
-                            filterStrength = SEARCH_PROFILE.filterStrength,
-                            filterSharpness = SEARCH_PROFILE.filterSharpness,
-                            autofilter = SEARCH_PROFILE.autofilter,
-                            preprocessing = SEARCH_PROFILE.preprocessing,
-                            internalResolutionPx = 0,
+                            config = SEARCH_PROFILE.frameConfig,
                         )
                         val frac = ((idx + 1).toFloat() / totalEst.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                         emitProgress(0.05f + frac * 0.55f, "Codificando frames (${idx + 1}/$totalEst)...")
@@ -341,16 +386,7 @@ object AnimatedStickerEncoder {
                                     directRgbaBuffer = loopBuffer,
                                     durationMs = baseDurations[i],
                                     quality = initialQuality,
-                                    lossless = false,
-                                    method = SEARCH_PROFILE.method,
-                                    pass = SEARCH_PROFILE.pass,
-                                    useSharpYuv = SEARCH_PROFILE.useSharpYuv,
-                                    snsStrength = SEARCH_PROFILE.snsStrength,
-                                    filterStrength = SEARCH_PROFILE.filterStrength,
-                                    filterSharpness = SEARCH_PROFILE.filterSharpness,
-                                    autofilter = SEARCH_PROFILE.autofilter,
-                                    preprocessing = SEARCH_PROFILE.preprocessing,
-                                    internalResolutionPx = 0,
+                                    config = SEARCH_PROFILE.frameConfig,
                                 )
                             }
                         }
@@ -432,6 +468,7 @@ object AnimatedStickerEncoder {
                     recompressed = true,
                     durationTrimmed = selection.durationTrimmed,
                     internalResolutionPx = selection.internalResolutionPx,
+                    loopMultiplier = loopMultiplier,
                 )
             }
         } finally {
@@ -825,6 +862,7 @@ object AnimatedStickerEncoder {
         val safeLoops = loopMultiplier.coerceAtLeast(1)
         val totalFrames = schedule.size * safeLoops
         val effectiveInternalRes = if (internalResolutionPx in 64 until sizePx) internalResolutionPx else 0
+        val frameConfig = profile.frameConfig.copy(internalResolutionPx = effectiveInternalRes)
         var encodedFrames = 0
         NativeWebpCodec.openEncoder(
             width = sizePx,
@@ -841,16 +879,7 @@ object AnimatedStickerEncoder {
                         directRgbaBuffer = directBuffer,
                         durationMs = item.outputDurationMs,
                         quality = quality,
-                        lossless = false,
-                        method = profile.method,
-                        pass = profile.pass,
-                        useSharpYuv = profile.useSharpYuv,
-                        snsStrength = profile.snsStrength,
-                        filterStrength = profile.filterStrength,
-                        filterSharpness = profile.filterSharpness,
-                        autofilter = profile.autofilter,
-                        preprocessing = profile.preprocessing,
-                        internalResolutionPx = effectiveInternalRes,
+                        config = frameConfig,
                     )
                     encodedFrames++
                     onFrameProgress?.invoke(encodedFrames, totalFrames)

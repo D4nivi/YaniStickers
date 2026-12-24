@@ -70,7 +70,6 @@ class StickerContentProvider : ContentProvider() {
                 when {
                     fileName.endsWith(".png", ignoreCase = true) -> "image/png"
                     fileName.endsWith(".opus", ignoreCase = true) -> "audio/ogg"
-                    fileName.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
                     else -> "image/webp"
                 }
             }

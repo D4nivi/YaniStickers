@@ -16,6 +16,23 @@ data class EncodedStickerAudio(
 ) {
     val sizeBytes: Long
         get() = bytes.size.toLong()
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is EncodedStickerAudio) return false
+        return durationMs == other.durationMs &&
+            reencoded == other.reencoded &&
+            wasTrimmed == other.wasTrimmed &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = bytes.contentHashCode()
+        result = 31 * result + durationMs.hashCode()
+        result = 31 * result + reencoded.hashCode()
+        result = 31 * result + wasTrimmed.hashCode()
+        return result
+    }
 }
 
 /**
@@ -71,6 +88,7 @@ object StickerAudioEncoder {
         trimEndMs: Long,
         speedMultiplier: Float,
         maxDurationMs: Long = PackValidator.MAX_SOUND_DURATION_MS,
+        loopMultiplier: Int = 1,
     ): EncodedStickerAudio {
         val safeMaxMs = maxDurationMs.coerceIn(1L, PackValidator.MAX_SOUND_DURATION_MS)
         val decoded = AudioTrackExtractor.decodeToMonoPcm48k(
@@ -79,6 +97,7 @@ object StickerAudioEncoder {
             endMs = trimEndMs,
             speedMultiplier = speedMultiplier,
             maxOutputDurationMs = safeMaxMs,
+            loopMultiplier = loopMultiplier,
         )
         return encodePcmFittingLimit(
             pcm48kMono = decoded.pcm48kMono,

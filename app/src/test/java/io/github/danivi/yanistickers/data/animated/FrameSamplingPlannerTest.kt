@@ -157,4 +157,19 @@ class FrameSamplingPlannerTest {
         assertEquals(10, keptAll.size)
         assertTrue(keptAll.all { it.outputDurationMs == 200 })
     }
+
+    @Test
+    fun planFrameSampling_clampsLongFramesToRequestedCustomMaxDuration() {
+        // GIF con frames muy largos (4 s + 4 s + 2 s): al pedir recorte a 6 s debe respetarlo estrictamente
+        val slowSlideshow = listOf(4_000, 4_000, 2_000)
+        val trimmed = FrameSamplingPlanner.planFrameSampling(
+            sourceDurationsMs = slowSlideshow,
+            maxTotalDurationMs = 6_000L,
+            targetMaxFps = null,
+        )
+
+        assertTrue(trimmed.size >= 2)
+        assertEquals(6_000L, trimmed.sumOf { it.outputDurationMs.toLong() })
+        assertTrue(trimmed.all { it.outputDurationMs >= PackValidator.MIN_ANIMATED_FRAME_DURATION_MS })
+    }
 }

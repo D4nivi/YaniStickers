@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -62,7 +65,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
 import coil3.gif.AnimatedImageDecoder
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import io.github.danivi.yanistickers.R
@@ -218,12 +224,16 @@ object StickerImageLoaderProvider {
 /**
  * Muestra un archivo de imagen local (`tray` o sticker estático/animado) con soporte de animación
  * mediante Coil e invalidación automática cuando el archivo cambia en disco.
+ *
+ * Si se pasa [replayToken] no nulo, incrementar su valor reinicia la animación desde el primer frame
+ * sin parpadeo manteniendo el último fotograma visible durante la recarga.
  */
 @Composable
 fun LocalStickerThumbnail(
     file: File?,
     contentDescription: String,
     size: Dp? = null,
+    replayToken: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -233,21 +243,61 @@ fun LocalStickerThumbnail(
 
     if (file != null && file.isFile) {
         val fileKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
-        val request = remember(fileKey) {
-            ImageRequest.Builder(context)
-                .data(file)
-                .memoryCacheKey(fileKey)
-                .diskCacheKey(fileKey)
-                .crossfade(false)
-                .build()
+        if (replayToken != null) {
+            val requestKey = "$fileKey#$replayToken"
+            val request = remember(requestKey) {
+                ImageRequest.Builder(context)
+                    .data(file)
+                    .memoryCacheKey(requestKey)
+                    .diskCacheKey(requestKey)
+                    .memoryCachePolicy(if (replayToken > 0) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                    .diskCachePolicy(if (replayToken > 0) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
+            val painter = rememberAsyncImagePainter(
+                model = request,
+                imageLoader = imageLoader,
+            )
+            val painterState by painter.state.collectAsState()
+            var lastSuccessPainter by remember(fileKey) { mutableStateOf<Painter?>(null) }
+            if (painterState is AsyncImagePainter.State.Success) {
+                lastSuccessPainter = (painterState as AsyncImagePainter.State.Success).painter
+            }
+            Box(modifier = sizedModifier.clip(shape)) {
+                val fallbackPainter = lastSuccessPainter
+                if (painterState !is AsyncImagePainter.State.Success && fallbackPainter != null) {
+                    Image(
+                        painter = fallbackPainter,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Image(
+                    painter = painter,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        } else {
+            val request = remember(fileKey) {
+                ImageRequest.Builder(context)
+                    .data(file)
+                    .memoryCacheKey(fileKey)
+                    .diskCacheKey(fileKey)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                imageLoader = imageLoader,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                modifier = sizedModifier.clip(shape),
+            )
         }
-        AsyncImage(
-            model = request,
-            imageLoader = imageLoader,
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Fit,
-            modifier = sizedModifier.clip(shape),
-        )
     } else {
         Surface(
             modifier = sizedModifier,

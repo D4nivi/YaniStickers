@@ -5,9 +5,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class OggOpusInspectorTest {
+
+    @Rule
+    @JvmField
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun inspectBytes_acceptsValidContinuousOggOpus() {
@@ -75,5 +81,18 @@ class OggOpusInspectorTest {
         assertEquals(1920L, OggOpusInspector.decodeOpusPacketSamples48k(byteArrayOf(0xFD.toByte(), 0x00)))
         // config 0 (SILK 10 ms = 480), code 3 con M=3 frames
         assertEquals(1440L, OggOpusInspector.decodeOpusPacketSamples48k(byteArrayOf(0x03, 0x03)))
+    }
+
+    @Test
+    fun inspectFile_rejectsNonOpusByHeaderAndRespectsMaxBytesCap() {
+        val mp3Like = tempFolder.newFile("fake.mp3")
+        mp3Like.writeBytes("ID3".toByteArray() + ByteArray(2048))
+        assertNull(OggOpusInspector.inspect(mp3Like))
+
+        val validFile = tempFolder.newFile("valid.opus")
+        val opusBytes = TestOpusBuilders.validOggOpus(durationMs = 1_200L)
+        validFile.writeBytes(opusBytes)
+        assertNotNull(OggOpusInspector.inspect(validFile))
+        assertNull(OggOpusInspector.inspect(validFile, maxBytesToRead = opusBytes.size.toLong() - 1L))
     }
 }

@@ -1,6 +1,5 @@
 package io.github.danivi.yanistickers.ui
 
-import android.media.MediaPlayer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -63,9 +62,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -120,6 +119,7 @@ fun PackEditorScreen(
     if (detailSticker != null) {
         StickerDetailDialog(
             sticker = detailSticker,
+            isAnimated = state.pack?.animated == true,
             onEdit = {
                 detailStickerFile = null
                 if (state.pack?.animated == true) {
@@ -481,6 +481,7 @@ private fun StickerGridTileCard(
 @Composable
 private fun StickerDetailDialog(
     sticker: EditorStickerUi,
+    isAnimated: Boolean,
     onEdit: () -> Unit,
     onSetAsTray: () -> Unit,
     onDelete: () -> Unit,
@@ -488,58 +489,13 @@ private fun StickerDetailDialog(
 ) {
     val title = sticker.item.name.ifBlank { "Sticker #${sticker.index + 1}" }
     val soundFile = sticker.soundFile
-    var isPlayingSound by remember(soundFile?.absolutePath) { mutableStateOf(false) }
-    var soundPlayer by remember(soundFile?.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
-
-    fun stopSound() {
-        runCatching {
-            soundPlayer?.stop()
-            soundPlayer?.release()
-        }
-        soundPlayer = null
-        isPlayingSound = false
-    }
-
-    fun playSound() {
-        val target = soundFile ?: return
-        stopSound()
-        val player = MediaPlayer()
-        val started = runCatching {
-            player.setDataSource(target.absolutePath)
-            player.setOnCompletionListener {
-                runCatching { it.release() }
-                if (soundPlayer === it) soundPlayer = null
-                isPlayingSound = false
-            }
-            player.setOnErrorListener { mp, _, _ ->
-                runCatching { mp.release() }
-                if (soundPlayer === mp) soundPlayer = null
-                isPlayingSound = false
-                true
-            }
-            player.prepare()
-            player.start()
-            true
-        }.getOrDefault(false)
-        if (started) {
-            soundPlayer = player
-            isPlayingSound = true
-        } else {
-            runCatching { player.release() }
-        }
-    }
-
-    DisposableEffect(soundFile?.absolutePath) {
-        onDispose {
-            runCatching { soundPlayer?.release() }
-            soundPlayer = null
-            isPlayingSound = false
-        }
-    }
+    val audioPlayer = rememberAudioPreviewPlayer(key = soundFile?.absolutePath)
+    val isPlayingSound = audioPlayer.isPlaying
+    var animationReplayToken by remember(sticker.assetFile?.absolutePath) { mutableIntStateOf(0) }
 
     AlertDialog(
         onDismissRequest = {
-            stopSound()
+            audioPlayer.stop()
             onDismiss()
         },
         title = {
@@ -559,6 +515,7 @@ private fun StickerDetailDialog(
                     file = sticker.assetFile,
                     contentDescription = title,
                     size = 192.dp,
+                    replayToken = if (isAnimated) animationReplayToken else null,
                 )
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -567,7 +524,18 @@ private fun StickerDetailDialog(
                     if (soundFile != null) {
                         OutlinedButton(
                             onClick = {
-                                if (isPlayingSound) stopSound() else playSound()
+                                if (isPlayingSound) {
+                                    audioPlayer.stop()
+                                } else {
+                                    audioPlayer.play(
+                                        file = soundFile,
+                                        onPlaybackStarted = {
+                                            if (isAnimated) {
+                                                animationReplayToken++
+                                            }
+                                        },
+                                    )
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -585,7 +553,7 @@ private fun StickerDetailDialog(
                     }
                     OutlinedButton(
                         onClick = {
-                            stopSound()
+                            audioPlayer.stop()
                             onEdit()
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -596,7 +564,7 @@ private fun StickerDetailDialog(
                     }
                     OutlinedButton(
                         onClick = {
-                            stopSound()
+                            audioPlayer.stop()
                             onSetAsTray()
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -610,7 +578,7 @@ private fun StickerDetailDialog(
                     }
                     OutlinedButton(
                         onClick = {
-                            stopSound()
+                            audioPlayer.stop()
                             onDelete()
                         },
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -635,7 +603,7 @@ private fun StickerDetailDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    stopSound()
+                    audioPlayer.stop()
                     onDismiss()
                 },
             ) {

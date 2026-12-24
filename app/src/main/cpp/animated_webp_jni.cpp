@@ -49,22 +49,26 @@ inline uint8_t PremultiplyChannel(uint8_t channel, uint8_t alpha) {
     return static_cast<uint8_t>((static_cast<uint32_t>(channel) * alpha + 127u) / 255u);
 }
 
+struct FrameEncodeParams {
+    int durationMs;
+    float quality;
+    bool lossless;
+    int method;
+    int pass;
+    bool useSharpYuv;
+    int snsStrength;
+    int filterStrength;
+    int filterSharpness;
+    bool autofilter;
+    int preprocessing;
+    int internalResolutionPx;
+};
+
 bool EncodeRgbaFrame(
     EncoderSession* session,
     const uint8_t* rgba_data,
     int stride,
-    jint durationMs,
-    jfloat quality,
-    jboolean lossless,
-    jint method,
-    jint pass,
-    jboolean useSharpYuv,
-    jint snsStrength,
-    jint filterStrength,
-    jint filterSharpness,
-    jboolean autofilter,
-    jint preprocessing,
-    jint internalResolutionPx
+    const FrameEncodeParams& params
 ) {
     WebPPicture pic;
     if (!WebPPictureInit(&pic)) {
@@ -81,10 +85,10 @@ bool EncodeRgbaFrame(
     }
 
     // Reescalado interno suave (band-limiting) manteniendo el lienzo 512×512 y el encuadre intacto
-    if (internalResolutionPx >= 64 &&
-        (internalResolutionPx < session->width || internalResolutionPx < session->height)) {
-        const int scaledW = std::min<int>(static_cast<int>(internalResolutionPx), session->width);
-        const int scaledH = std::min<int>(static_cast<int>(internalResolutionPx), session->height);
+    if (params.internalResolutionPx >= 64 &&
+        (params.internalResolutionPx < session->width || params.internalResolutionPx < session->height)) {
+        const int scaledW = std::min<int>(params.internalResolutionPx, session->width);
+        const int scaledH = std::min<int>(params.internalResolutionPx, session->height);
         if (!WebPPictureRescale(&pic, scaledW, scaledH) ||
             !WebPPictureRescale(&pic, session->width, session->height)) {
             WebPPictureFree(&pic);
@@ -99,18 +103,18 @@ bool EncodeRgbaFrame(
         session->last_error = "WebPConfigInit falló.";
         return false;
     }
-    config.lossless = lossless ? 1 : 0;
-    config.quality = std::clamp(static_cast<float>(quality), 0.0f, 100.0f);
-    config.method = std::clamp(static_cast<int>(method), 0, 6);
+    config.lossless = params.lossless ? 1 : 0;
+    config.quality = std::clamp(params.quality, 0.0f, 100.0f);
+    config.method = std::clamp(params.method, 0, 6);
     config.thread_level = 1;
-    config.pass = std::clamp(static_cast<int>(pass), 1, 10);
-    config.use_sharp_yuv = useSharpYuv ? 1 : 0;
-    config.sns_strength = std::clamp(static_cast<int>(snsStrength), 0, 100);
-    config.filter_strength = std::clamp(static_cast<int>(filterStrength), 0, 100);
-    config.filter_sharpness = std::clamp(static_cast<int>(filterSharpness), 0, 7);
+    config.pass = std::clamp(params.pass, 1, 10);
+    config.use_sharp_yuv = params.useSharpYuv ? 1 : 0;
+    config.sns_strength = std::clamp(params.snsStrength, 0, 100);
+    config.filter_strength = std::clamp(params.filterStrength, 0, 100);
+    config.filter_sharpness = std::clamp(params.filterSharpness, 0, 7);
     config.filter_type = 1;
-    config.autofilter = autofilter ? 1 : 0;
-    config.preprocessing = std::clamp(static_cast<int>(preprocessing), 0, 7);
+    config.autofilter = params.autofilter ? 1 : 0;
+    config.preprocessing = std::clamp(params.preprocessing, 0, 7);
     config.alpha_filtering = 2;
     config.exact = 0;
 
@@ -129,7 +133,7 @@ bool EncodeRgbaFrame(
     }
 
     WebPPictureFree(&pic);
-    session->current_timestamp_ms += durationMs;
+    session->current_timestamp_ms += params.durationMs;
     session->frame_count += 1;
     return true;
 }
@@ -260,22 +264,25 @@ Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeAddFrame(
 
     AndroidBitmap_unlockPixels(env, bitmap);
 
+    const FrameEncodeParams params{
+        static_cast<int>(durationMs),
+        static_cast<float>(quality),
+        lossless != JNI_FALSE,
+        static_cast<int>(method),
+        static_cast<int>(pass),
+        useSharpYuv != JNI_FALSE,
+        static_cast<int>(snsStrength),
+        static_cast<int>(filterStrength),
+        static_cast<int>(filterSharpness),
+        autofilter != JNI_FALSE,
+        static_cast<int>(preprocessing),
+        static_cast<int>(internalResolutionPx),
+    };
     return EncodeRgbaFrame(
         session,
         session->rgba_buffer.data(),
         static_cast<int>(dst_stride),
-        durationMs,
-        quality,
-        lossless,
-        method,
-        pass,
-        useSharpYuv,
-        snsStrength,
-        filterStrength,
-        filterSharpness,
-        autofilter,
-        preprocessing,
-        internalResolutionPx
+        params
     ) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -311,22 +318,25 @@ Java_io_github_danivi_yanistickers_data_animated_NativeWebpCodec_nativeAddRgbaBu
         return JNI_FALSE;
     }
 
+    const FrameEncodeParams params{
+        static_cast<int>(durationMs),
+        static_cast<float>(quality),
+        lossless != JNI_FALSE,
+        static_cast<int>(method),
+        static_cast<int>(pass),
+        useSharpYuv != JNI_FALSE,
+        static_cast<int>(snsStrength),
+        static_cast<int>(filterStrength),
+        static_cast<int>(filterSharpness),
+        autofilter != JNI_FALSE,
+        static_cast<int>(preprocessing),
+        static_cast<int>(internalResolutionPx),
+    };
     return EncodeRgbaFrame(
         session,
         rgba_ptr,
         session->width * 4,
-        durationMs,
-        quality,
-        lossless,
-        method,
-        pass,
-        useSharpYuv,
-        snsStrength,
-        filterStrength,
-        filterSharpness,
-        autofilter,
-        preprocessing,
-        internalResolutionPx
+        params
     ) ? JNI_TRUE : JNI_FALSE;
 }
 

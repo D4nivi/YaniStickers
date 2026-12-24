@@ -74,7 +74,7 @@ object PcmAudioProcessor {
 
         // Camino directo si ya está a 48 kHz y velocidad 1x
         if (sourceSampleRate == TARGET_SAMPLE_RATE && abs(safeSpeed - 1.0) < 1e-4) {
-            return monoSamples.copyOf(outCount)
+            return monoSamples.copyOf(min(outCount, monoSamples.size))
         }
 
         val out = FloatArray(outCount)
@@ -103,14 +103,17 @@ object PcmAudioProcessor {
         var sumSquares = 0.0
         var peak = 0f
         for (sample in samples) {
-            val v = sample.coerceIn(-1f, 1f)
+            val v = if (sample.isFinite()) sample.coerceIn(-1f, 1f) else 0f
             sumSquares += v.toDouble() * v.toDouble()
             val absV = abs(v)
             if (absV > peak) peak = absV
         }
         val rms = sqrt(sumSquares / samples.size.toDouble())
-        if (rms < SILENCE_RMS_THRESHOLD || peak <= 0f) {
-            return samples.copyOf()
+        if (!rms.isFinite() || rms < SILENCE_RMS_THRESHOLD || peak <= 0f) {
+            return FloatArray(samples.size) { idx ->
+                val raw = samples[idx]
+                if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+            }
         }
 
         val targetRmsLinear = 10.0.pow(targetRmsDbfs / 20.0)
@@ -120,7 +123,9 @@ object PcmAudioProcessor {
         val finalGain = min(desiredGain, peakSafeGain).toFloat()
 
         return FloatArray(samples.size) { idx ->
-            (samples[idx] * finalGain).coerceIn(-1f, 1f)
+            val raw = samples[idx]
+            val safe = if (raw.isFinite()) raw else 0f
+            (safe * finalGain).coerceIn(-1f, 1f)
         }
     }
 
@@ -146,14 +151,40 @@ object PcmAudioProcessor {
      */
     fun floatToPcm16(samples: FloatArray): ShortArray {
         return ShortArray(samples.size) { idx ->
-            val clamped = samples[idx].coerceIn(-1f, 1f)
+            val raw = samples[idx]
+            val clamped = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
             (clamped * 32767f).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
     }
 
     /**
+     * Repite un búfer de muestras [samples] [loopMultiplier] veces acotando al máximo [maxSamples].
+     */
+    fun repeatSamples(
+        samples: FloatArray,
+        loopMultiplier: Int,
+        maxSamples: Int = MAX_OUTPUT_SAMPLES_48K,
+    ): FloatArray {
+        val safeLoops = loopMultiplier.coerceAtLeast(1)
+        val safeMax = maxSamples.coerceIn(1, MAX_OUTPUT_SAMPLES_48K)
+        if (samples.isEmpty() || safeLoops == 1) {
+            return if (samples.size <= safeMax) samples else samples.copyOf(safeMax)
+        }
+        val targetSize = min(samples.size.toLong() * safeLoops.toLong(), safeMax.toLong()).toInt()
+        val out = FloatArray(targetSize)
+        var written = 0
+        while (written < targetSize) {
+            val chunk = min(samples.size, targetSize - written)
+            samples.copyInto(out, destinationOffset = written, startIndex = 0, endIndex = chunk)
+            written += chunk
+        }
+        return out
+    }
+
+    /**
      * Ejecuta la cadena completa sobre PCM mono decodificado: remuestreo + velocidad a 48 kHz,
-     * recorte a [maxDurationMs], normalización ligera, fade-out si hubo recorte y conversión a PCM16.
+     * repetición en bucle opcional, recorte a [maxDurationMs], normalización ligera, fade-out si
+     * hubo recorte y conversión a PCM16.
      */
     fun processMonoForOpus(
         monoSamples: FloatArray,
@@ -161,18 +192,20 @@ object PcmAudioProcessor {
         speedMultiplier: Float = 1f,
         maxDurationMs: Long = 10_000L,
         forceFadeOut: Boolean = false,
+        loopMultiplier: Int = 1,
     ): ShortArray {
         val safeMaxMs = maxDurationMs.coerceIn(1L, 10_000L)
         val maxSamples = ((safeMaxMs * TARGET_SAMPLE_RATE.toLong()) / 1000L)
             .toInt()
             .coerceIn(1, MAX_OUTPUT_SAMPLES_48K)
+        val safeLoops = loopMultiplier.coerceAtLeast(1)
 
         val step = (sourceSampleRate.toDouble() * speedMultiplier.coerceIn(
             FrameSamplingPlanner.MIN_SPEED_MULTIPLIER,
             FrameSamplingPlanner.MAX_SPEED_MULTIPLIER,
         ).toDouble()) / TARGET_SAMPLE_RATE.toDouble()
-        val unclippedOutCount = if (step > 0.0) ceil(monoSamples.size.toDouble() / step).toInt() else 0
-        val trimmed = forceFadeOut || unclippedOutCount > maxSamples
+        val unclippedOutCount = if (step > 0.0) ceil(monoSamples.size.toDouble() / step).toLong() else 0L
+        val trimmed = forceFadeOut || (unclippedOutCount * safeLoops.toLong()) > maxSamples.toLong()
 
         val resampled = resampleAndApplySpeed(
             monoSamples = monoSamples,
@@ -182,7 +215,12 @@ object PcmAudioProcessor {
         )
         if (resampled.isEmpty()) return ShortArray(0)
 
-        val normalized = normalizeLoudness(resampled)
+        val looped = repeatSamples(
+            samples = resampled,
+            loopMultiplier = safeLoops,
+            maxSamples = maxSamples,
+        )
+        val normalized = normalizeLoudness(looped)
         if (trimmed) {
             applyEndFadeOut(normalized)
         }

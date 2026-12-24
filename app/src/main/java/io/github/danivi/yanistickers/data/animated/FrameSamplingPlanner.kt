@@ -226,7 +226,7 @@ object FrameSamplingPlanner {
                 outputDurationMs = item.outputDurationMs.coerceAtLeast(PackValidator.MIN_ANIMATED_FRAME_DURATION_MS),
             )
         }
-        val clamped = clampTotalDuration(normalized) { item, newDuration ->
+        val clamped = clampTotalDuration(normalized, maxTotalDurationMs = safeMaxDuration) { item, newDuration ->
             item.copy(outputDurationMs = newDuration)
         }
         return if (clamped.size >= 2) clamped else clipped.take(2).map {
@@ -315,6 +315,7 @@ object FrameSamplingPlanner {
 
     private inline fun <T> clampTotalDuration(
         items: List<T>,
+        maxTotalDurationMs: Long = PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS,
         crossinline copyWithDuration: (T, Int) -> T,
     ): List<T> {
         if (items.isEmpty()) return emptyList()
@@ -327,9 +328,10 @@ object FrameSamplingPlanner {
                 else -> 0
             }
         }
-        if (total <= PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS) return result
+        val safeCap = maxTotalDurationMs.coerceAtLeast(PackValidator.MIN_ANIMATED_FRAME_DURATION_MS * 2L)
+        if (total <= safeCap) return result
 
-        var excess = total - PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS
+        var excess = total - safeCap
         for (i in result.indices.reversed()) {
             if (excess <= 0L) break
             val cur = when (val item = result[i]) {

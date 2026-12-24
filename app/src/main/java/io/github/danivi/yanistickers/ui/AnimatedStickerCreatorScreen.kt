@@ -75,6 +75,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -444,6 +447,11 @@ private fun LiveVideoFramingPreviewBox(
     var appliedAudioEnabled by remember(probe.sourceFile.absolutePath) { mutableStateOf(false) }
     var nativeSpeedSupported by remember(probe.sourceFile.absolutePath) { mutableStateOf(true) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isAppForeground by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
     val isFullClipLoop = trimStartMs == 0L && trimEndMs >= probe.totalDurationMs - 40L
     val latestTrimStart by rememberUpdatedState(trimStartMs)
     val latestTrimEnd by rememberUpdatedState(trimEndMs)
@@ -452,6 +460,28 @@ private fun LiveVideoFramingPreviewBox(
     val latestUnmuteVideoAudio by rememberUpdatedState(unmuteVideoAudio)
     val latestNativeSpeedSupported by rememberUpdatedState(nativeSpeedSupported)
     val latestTransform by rememberUpdatedState(transform)
+    val latestIsAppForeground by rememberUpdatedState(isAppForeground)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isAppForeground = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isAppForeground = false
+                    runCatching {
+                        mediaPlayer?.let { mp ->
+                            if (mp.isPlaying) mp.pause()
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     DisposableEffect(probe.sourceFile.absolutePath) {
         onDispose {
@@ -461,9 +491,9 @@ private fun LiveVideoFramingPreviewBox(
         }
     }
 
-    LaunchedEffect(probe.sourceFile.absolutePath, isPrepared) {
+    LaunchedEffect(probe.sourceFile.absolutePath, isPrepared, isAppForeground) {
         val player = mediaPlayer ?: return@LaunchedEffect
-        if (!isPrepared) return@LaunchedEffect
+        if (!isPrepared || !isAppForeground) return@LaunchedEffect
         var manualStepCursorMs = latestTrimStart
         while (true) {
             if (!latestNativeSpeedSupported && abs(latestSpeed - 1f) >= 0.001f) {
@@ -535,7 +565,7 @@ private fun LiveVideoFramingPreviewBox(
         nativeSpeedSupported = ok
         appliedSpeed = speedMultiplier
         appliedAudioEnabled = latestUnmuteVideoAudio
-        if (ok) {
+        if (ok && latestIsAppForeground) {
             runCatching {
                 if (!player.isPlaying) player.start()
             }
@@ -580,7 +610,7 @@ private fun LiveVideoFramingPreviewBox(
                                 mp.setVolume(initialVol, initialVol)
                                 mp.isLooping = latestIsFullClipLoop
                                 mp.setOnCompletionListener { completed ->
-                                    if (!latestIsFullClipLoop) {
+                                    if (!latestIsFullClipLoop && latestIsAppForeground) {
                                         runCatching {
                                             completed.seekTo(latestTrimStart, MediaPlayer.SEEK_CLOSEST)
                                             completed.start()
@@ -605,7 +635,9 @@ private fun LiveVideoFramingPreviewBox(
                                     if (latestTrimStart > 0L) {
                                         prepared.seekTo(latestTrimStart, MediaPlayer.SEEK_CLOSEST)
                                     }
-                                    prepared.start()
+                                    if (latestIsAppForeground) {
+                                        prepared.start()
+                                    }
                                     val speedOk = if (abs(latestSpeed - 1f) >= 0.001f) {
                                         applyMediaPlayerSpeed(prepared, latestSpeed, latestUnmuteVideoAudio)
                                     } else {

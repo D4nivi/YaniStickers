@@ -21,6 +21,7 @@ import io.github.danivi.yanistickers.data.pack.StickerItem
 import io.github.danivi.yanistickers.validation.ImageContainerFormat
 import io.github.danivi.yanistickers.validation.ImageContainerInspector
 import io.github.danivi.yanistickers.validation.PackValidator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -377,7 +378,7 @@ class StaticStickerCreatorViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true) }
-            val result = runCatching {
+            try {
                 val emojis = PackJsonParser.splitEmojisGraphemes(current.emojisInput)
                 if (canSkipReencode) {
                     withContext(Dispatchers.IO) {
@@ -438,10 +439,11 @@ class StaticStickerCreatorViewModel(
                         }
                     }
                 }
-            }
-            result.onSuccess {
                 _uiState.update { it.copy(isSaving = false, saved = true) }
-            }.onFailure { error ->
+            } catch (cancelled: CancellationException) {
+                _uiState.update { it.copy(isSaving = false) }
+                throw cancelled
+            } catch (error: Throwable) {
                 _uiState.update {
                     it.copy(
                         isSaving = false,

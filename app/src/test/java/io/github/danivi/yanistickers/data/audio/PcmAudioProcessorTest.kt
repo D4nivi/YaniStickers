@@ -70,4 +70,36 @@ class PcmAudioProcessorTest {
         assertTrue(at48k > 4 * 48_000)
         assertEquals(at24k * 2, at48k)
     }
+
+    @Test
+    fun processMonoForOpus_sanitizesNonFiniteFloatsAndSupportsLoopRepetition() {
+        val dirty = floatArrayOf(0.5f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, -0.5f)
+        val sanitizedPcm = PcmAudioProcessor.processMonoForOpus(
+            monoSamples = dirty,
+            sourceSampleRate = 48_000,
+            maxDurationMs = 1_000L,
+        )
+        assertEquals(dirty.size, sanitizedPcm.size)
+        assertEquals(0.toShort(), sanitizedPcm[1])
+        assertEquals(0.toShort(), sanitizedPcm[2])
+        assertEquals(0.toShort(), sanitizedPcm[3])
+
+        // 300 ms repetidos 2x -> 600 ms (28.800 muestras a 48 kHz)
+        val shortClip = FloatArray(14_400) { 0.25f }
+        val looped = PcmAudioProcessor.processMonoForOpus(
+            monoSamples = shortClip,
+            sourceSampleRate = 48_000,
+            maxDurationMs = 1_000L,
+            loopMultiplier = 2,
+        )
+        assertEquals(28_800, looped.size)
+
+        // Velocidad casi 1.0 (< 1.0 dentro de 1e-4) no debe rellenar ceros fuera de la longitud original
+        val fastPath = PcmAudioProcessor.resampleAndApplySpeed(
+            monoSamples = shortClip,
+            sourceSampleRate = 48_000,
+            speedMultiplier = 0.99995f,
+        )
+        assertEquals(shortClip.size, fastPath.size)
+    }
 }

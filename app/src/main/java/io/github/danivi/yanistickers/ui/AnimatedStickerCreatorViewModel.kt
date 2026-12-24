@@ -474,7 +474,7 @@ class AnimatedStickerCreatorViewModel(
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             if (canSkipReencode) {
-                runCatching {
+                try {
                     withContext(Dispatchers.IO) {
                         store.updateSticker(
                             identifier = packId,
@@ -484,9 +484,10 @@ class AnimatedStickerCreatorViewModel(
                             name = current.nameInput,
                         ) ?: error("No se encontró el sticker en el pack.")
                     }
-                }.onSuccess {
                     _uiState.update { it.copy(saved = true) }
-                }.onFailure { error ->
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
                     _uiState.update {
                         it.copy(message = error.message ?: "No se pudo guardar el sticker animado.")
                     }
@@ -509,7 +510,7 @@ class AnimatedStickerCreatorViewModel(
                     }.getOrNull()
                 }
                 if (retimedBytes != null) {
-                    runCatching {
+                    try {
                         withContext(Dispatchers.IO) {
                             store.replaceSticker(
                                 identifier = packId,
@@ -520,9 +521,10 @@ class AnimatedStickerCreatorViewModel(
                                 name = current.nameInput,
                             ) ?: error("No se encontró el sticker en el pack.")
                         }
-                    }.onSuccess {
                         _uiState.update { it.copy(saved = true) }
-                    }.onFailure { error ->
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
                         _uiState.update {
                             it.copy(message = error.message ?: "No se pudo guardar el sticker animado.")
                         }
@@ -581,6 +583,7 @@ class AnimatedStickerCreatorViewModel(
                                     trimEndMs = current.effectiveTrimEndMs,
                                     speedMultiplier = current.speedMultiplier,
                                     maxDurationMs = maxSoundMs,
+                                    loopMultiplier = encoded.loopMultiplier,
                                 )
                             }
                             is StickerAudioSelection.ExternalFile -> {

@@ -4,32 +4,39 @@ endif()
 set(__opus_functions INCLUDED)
 
 function(get_library_version OPUS_LIBRARY_VERSION OPUS_LIBRARY_VERSION_MAJOR)
-  file(STRINGS configure.ac opus_lt_current_string
-       LIMIT_COUNT 1
-       REGEX "OPUS_LT_CURRENT=")
-  string(REGEX MATCH
-               "OPUS_LT_CURRENT=([0-9]*)"
-               _
-               ${opus_lt_current_string})
-  set(OPUS_LT_CURRENT ${CMAKE_MATCH_1})
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/configure.ac")
+    file(STRINGS configure.ac opus_lt_current_string
+         LIMIT_COUNT 1
+         REGEX "OPUS_LT_CURRENT=")
+    string(REGEX MATCH
+                 "OPUS_LT_CURRENT=([0-9]*)"
+                 _
+                 ${opus_lt_current_string})
+    set(OPUS_LT_CURRENT ${CMAKE_MATCH_1})
 
-  file(STRINGS configure.ac opus_lt_revision_string
-       LIMIT_COUNT 1
-       REGEX "OPUS_LT_REVISION=")
-  string(REGEX MATCH
-               "OPUS_LT_REVISION=([0-9]*)"
-               _
-               ${opus_lt_revision_string})
-  set(OPUS_LT_REVISION ${CMAKE_MATCH_1})
+    file(STRINGS configure.ac opus_lt_revision_string
+         LIMIT_COUNT 1
+         REGEX "OPUS_LT_REVISION=")
+    string(REGEX MATCH
+                 "OPUS_LT_REVISION=([0-9]*)"
+                 _
+                 ${opus_lt_revision_string})
+    set(OPUS_LT_REVISION ${CMAKE_MATCH_1})
 
-  file(STRINGS configure.ac opus_lt_age_string
-       LIMIT_COUNT 1
-       REGEX "OPUS_LT_AGE=")
-  string(REGEX MATCH
-               "OPUS_LT_AGE=([0-9]*)"
-               _
-               ${opus_lt_age_string})
-  set(OPUS_LT_AGE ${CMAKE_MATCH_1})
+    file(STRINGS configure.ac opus_lt_age_string
+         LIMIT_COUNT 1
+         REGEX "OPUS_LT_AGE=")
+    string(REGEX MATCH
+                 "OPUS_LT_AGE=([0-9]*)"
+                 _
+                 ${opus_lt_age_string})
+    set(OPUS_LT_AGE ${CMAKE_MATCH_1})
+  else()
+    # Valores libtool de libopus 1.5.2 (configure.ac se omitió al aligerar third_party/libopus)
+    set(OPUS_LT_CURRENT 10)
+    set(OPUS_LT_REVISION 1)
+    set(OPUS_LT_AGE 10)
+  endif()
 
   math(EXPR OPUS_LIBRARY_VERSION_MAJOR "${OPUS_LT_CURRENT} - ${OPUS_LT_AGE}")
   set(OPUS_LIBRARY_VERSION_MINOR ${OPUS_LT_AGE})

@@ -342,14 +342,13 @@ object AnimatedFrameExtractor {
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
                 if (mime.startsWith("video/")) {
                     if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
-                        found = runCatching { format.getFloat(MediaFormat.KEY_FRAME_RATE) }.getOrNull()
-                            ?: runCatching { format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }.getOrNull()
+                        found = runCatching { format.getNumber(MediaFormat.KEY_FRAME_RATE)?.toFloat() }.getOrNull()
                     }
                     break
                 }
             }
             found
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
         } finally {
             runCatching { extractor.release() }

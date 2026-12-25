@@ -247,6 +247,7 @@ object AnimatedStickerEncoder {
     private const val MAX_STAGE_ATTEMPTS = 4
     private const val MAX_FIXED_STAGE_ATTEMPTS = 5
     private const val MIN_TRIMMED_DURATION_MS = 1_000L
+    private const val CACHE_FREE_SPACE_MARGIN_BYTES = 16L * 1024L * 1024L
     const val MAX_OUTPUT_FPS = AnimatedFrameExtractor.MAX_INITIAL_ANIM_FPS
     const val MIN_SELECTABLE_FPS = 6
     const val MIN_MANUAL_QUALITY = MIN_FALLBACK_QUALITY
@@ -395,6 +396,7 @@ object AnimatedStickerEncoder {
             FrameSamplingPlanner.MAX_SPEED_MULTIPLIER,
         )
         val sizePx = PackValidator.STICKER_DIMENSION_PX
+        sessionDir.mkdirs()
         val rawFramesFile = File(sessionDir, "frames_${System.nanoTime()}.rgba")
         val maxSourceSpanMs = FrameSamplingPlanner.maxSourceDurationForSpeed(safeSpeed)
         val effectiveSourceSpanMs = (trimEndMs - trimStartMs).coerceIn(1L, maxSourceSpanMs)
@@ -406,6 +408,17 @@ object AnimatedStickerEncoder {
             sourceFps = probe.sourceFps,
             speedMultiplier = safeSpeed,
         )
+        val estimatedFrames = if (probe.kind == AnimatedSourceKind.VIDEO) {
+            ((selectedOutputDurationMs / 1000.0) * extractionVideoFps).roundToInt().coerceAtLeast(2)
+        } else {
+            probe.frameDurationsMs.size.coerceIn(2, MAX_OUTPUT_FPS * 10)
+        }
+        val requiredCacheBytes = estimatedFrames.toLong() * sizePx.toLong() * sizePx.toLong() * 4L +
+            CACHE_FREE_SPACE_MARGIN_BYTES
+        val usableCacheBytes = sessionDir.usableSpace
+        if (usableCacheBytes > 0L && usableCacheBytes < requiredCacheBytes) {
+            error("No hay espacio suficiente en la caché del dispositivo para preparar este vídeo. Prueba un tramo más corto.")
+        }
 
         var lastProgress = 0.02f
         fun emitProgress(p: Float, msg: String) {
@@ -786,117 +799,44 @@ object AnimatedStickerEncoder {
             val minAcceptableQuality = if (isLastStage) MIN_FALLBACK_QUALITY else stage.minAcceptableQuality
             lastStageResolutionPx = stage.internalResolutionPx
 
-            var lowValidQuality: Float? = null
-            var lowValidBytes: ByteArray? = null
-            var highOversizedQuality: Float? = null
-            var probedMinQuality = false
-
-            var probeQuality = if (lastMeasured == null) {
+            val initialProbeQuality = if (lastMeasured == null) {
                 estimateInitialQuality(schedule.size * loopMultiplier.coerceAtLeast(1))
                     .coerceIn(minAcceptableQuality, MAX_SEARCH_QUALITY)
             } else {
                 val resRatio = (stage.internalResolutionPx.toDouble() / lastMeasured.internalResolutionPx.toDouble()).pow(1.2)
-                val predictedAtRefQ = (lastMeasured.sizeBytes.toDouble() * resRatio).roundToLong().coerceAtLeast(1L)
-                val qScaleToMin = if (minAcceptableQuality < lastMeasured.quality) {
-                    0.35 + 0.65 * (minAcceptableQuality / lastMeasured.quality.coerceAtLeast(1f))
-                } else {
-                    1.0
-                }
-                val predictedAtMinQ = (predictedAtRefQ * qScaleToMin).roundToLong()
-                when {
-                    !isLastStage && predictedAtMinQ > (PackValidator.MAX_ANIMATED_STICKER_BYTES * 1.05).toLong() -> {
-                        minAcceptableQuality
-                    }
-                    predictedAtRefQ <= TARGET_SAFE_BYTES -> {
-                        val ratioUp = TARGET_SAFE_BYTES.toFloat() / predictedAtRefQ.toFloat()
-                        (lastMeasured.quality * ratioUp.coerceAtMost(1.45f))
-                            .coerceIn(minAcceptableQuality, FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality))
-                    }
-                    else -> {
-                        estimateNextQuality(lastMeasured.quality, predictedAtRefQ)
-                            .coerceIn(minAcceptableQuality, FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality))
-                    }
-                }
-            }
-
-            for (attempt in 0 until MAX_FIXED_STAGE_ATTEMPTS) {
-                currentCoroutineContext().ensureActive()
-                if (probeQuality <= MIN_FALLBACK_QUALITY + 0.5f) {
-                    probedMinQuality = true
-                }
-                onAttempt(probeQuality, stage.internalResolutionPx)
-                val bytes = encodeFast(schedule, probeQuality, stage.internalResolutionPx)
-                val sizeBytes = bytes.size.toLong()
-                lastMeasured = MeasuredResProbe(
-                    internalResolutionPx = stage.internalResolutionPx,
-                    quality = probeQuality,
-                    sizeBytes = sizeBytes,
+                predictStageStartQuality(
+                    lastMeasuredQuality = lastMeasured.quality,
+                    lastMeasuredSizeBytes = lastMeasured.sizeBytes,
+                    frameRatio = 1.0,
+                    resRatio = resRatio,
+                    minAcceptableQuality = minAcceptableQuality,
+                    isLastStage = isLastStage,
                 )
-
-                if (sizeBytes <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
-                    lowValidQuality = probeQuality
-                    lowValidBytes = bytes
-                    if (sizeBytes >= OPTIMAL_SEARCH_STOP_BYTES || probeQuality >= MAX_SEARCH_QUALITY - 0.5f) {
-                        return FixedScheduleSearchResult(
-                            schedule = schedule,
-                            quality = probeQuality,
-                            bytes = bytes,
-                            internalResolutionPx = stage.internalResolutionPx,
-                            exceedsSizeLimit = false,
-                        )
-                    }
-                    val ceiling = highOversizedQuality
-                    if (ceiling != null) {
-                        if (ceiling - probeQuality <= QUALITY_CONVERGENCE_DELTA) break
-                        probeQuality = (probeQuality + ceiling) / 2f
-                    } else {
-                        val ratioUp = TARGET_SAFE_BYTES.toFloat() / sizeBytes.coerceAtLeast(1L).toFloat()
-                        val nextUp = if (ratioUp >= 1.5f) {
-                            MAX_SEARCH_QUALITY
-                        } else {
-                            (probeQuality + ((MAX_SEARCH_QUALITY - probeQuality) * 0.6f).coerceAtLeast(10f))
-                                .coerceAtMost(MAX_SEARCH_QUALITY)
-                        }
-                        if (nextUp - probeQuality < 2f) break
-                        probeQuality = nextUp
-                    }
-                } else {
-                    highOversizedQuality = probeQuality
-                    lastOversizeBytes = bytes
-                    val floor = lowValidQuality
-                    if (floor != null) {
-                        if (probeQuality - floor <= QUALITY_CONVERGENCE_DELTA) break
-                        probeQuality = (floor + probeQuality) / 2f
-                    } else {
-                        if (probeQuality <= minAcceptableQuality + 0.5f) break
-                        val nextDown = estimateNextQuality(probeQuality, sizeBytes)
-                            .coerceIn(minAcceptableQuality, (probeQuality - 6f).coerceAtLeast(minAcceptableQuality))
-                        probeQuality = if (isLastStage && attempt == MAX_FIXED_STAGE_ATTEMPTS - 2 && nextDown > MIN_FALLBACK_QUALITY + 1f) {
-                            MIN_FALLBACK_QUALITY
-                        } else {
-                            nextDown
-                        }
-                    }
-                }
             }
 
-            if (lowValidBytes == null && isLastStage && !probedMinQuality) {
-                currentCoroutineContext().ensureActive()
-                onAttempt(MIN_FALLBACK_QUALITY, stage.internalResolutionPx)
-                val fallbackBytes = encodeFast(schedule, MIN_FALLBACK_QUALITY, stage.internalResolutionPx)
-                if (fallbackBytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
-                    lowValidQuality = MIN_FALLBACK_QUALITY
-                    lowValidBytes = fallbackBytes
-                } else {
-                    lastOversizeBytes = fallbackBytes
-                }
+            val outcome = searchStageQuality(
+                initialProbeQuality = initialProbeQuality,
+                minAcceptableQuality = minAcceptableQuality,
+                isLastStage = isLastStage,
+                maxAttempts = MAX_FIXED_STAGE_ATTEMPTS,
+                initialHighOversizedQuality = null,
+                useRatioUpwardJump = true,
+                onAttempt = { quality -> onAttempt(quality, stage.internalResolutionPx) },
+                encode = { quality -> encodeFast(schedule, quality, stage.internalResolutionPx) },
+            )
+            lastMeasured = MeasuredResProbe(
+                internalResolutionPx = stage.internalResolutionPx,
+                quality = outcome.lastMeasuredQuality,
+                sizeBytes = outcome.lastMeasuredSizeBytes,
+            )
+            if (outcome.lastOversizeBytes != null) {
+                lastOversizeBytes = outcome.lastOversizeBytes
             }
-
-            if (lowValidBytes != null && lowValidQuality != null) {
+            if (outcome.validBytes != null && outcome.validQuality != null) {
                 return FixedScheduleSearchResult(
                     schedule = schedule,
-                    quality = lowValidQuality,
-                    bytes = lowValidBytes,
+                    quality = outcome.validQuality,
+                    bytes = outcome.validBytes,
                     internalResolutionPx = stage.internalResolutionPx,
                     exceedsSizeLimit = false,
                 )
@@ -909,6 +849,145 @@ object AnimatedStickerEncoder {
             bytes = lastOversizeBytes ?: ByteArray(0),
             internalResolutionPx = lastStageResolutionPx,
             exceedsSizeLimit = true,
+        )
+    }
+
+    private data class StageQualitySearchOutcome(
+        val validQuality: Float?,
+        val validBytes: ByteArray?,
+        val lastMeasuredQuality: Float,
+        val lastMeasuredSizeBytes: Long,
+        val lastOversizeBytes: ByteArray?,
+    )
+
+    private fun predictStageStartQuality(
+        lastMeasuredQuality: Float,
+        lastMeasuredSizeBytes: Long,
+        frameRatio: Double,
+        resRatio: Double,
+        minAcceptableQuality: Float,
+        isLastStage: Boolean,
+    ): Float {
+        val predictedAtRefQ = (lastMeasuredSizeBytes.toDouble() * frameRatio * resRatio)
+            .roundToLong()
+            .coerceAtLeast(1L)
+        val qScaleToMin = if (minAcceptableQuality < lastMeasuredQuality) {
+            0.35 + 0.65 * (minAcceptableQuality / lastMeasuredQuality.coerceAtLeast(1f))
+        } else {
+            1.0
+        }
+        val predictedAtMinQ = (predictedAtRefQ * qScaleToMin).roundToLong()
+        return when {
+            !isLastStage && predictedAtMinQ > (PackValidator.MAX_ANIMATED_STICKER_BYTES * 1.05).toLong() -> {
+                minAcceptableQuality
+            }
+            predictedAtRefQ <= TARGET_SAFE_BYTES -> {
+                val ratioUp = TARGET_SAFE_BYTES.toFloat() / predictedAtRefQ.toFloat()
+                (lastMeasuredQuality * ratioUp.coerceAtMost(1.45f))
+                    .coerceIn(minAcceptableQuality, FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality))
+            }
+            else -> {
+                estimateNextQuality(lastMeasuredQuality, predictedAtRefQ)
+                    .coerceIn(minAcceptableQuality, FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality))
+            }
+        }
+    }
+
+    private suspend fun searchStageQuality(
+        initialProbeQuality: Float,
+        minAcceptableQuality: Float,
+        isLastStage: Boolean,
+        maxAttempts: Int,
+        initialHighOversizedQuality: Float?,
+        useRatioUpwardJump: Boolean,
+        onAttempt: (quality: Float) -> Unit,
+        encode: suspend (quality: Float) -> ByteArray,
+    ): StageQualitySearchOutcome {
+        var lowValidQuality: Float? = null
+        var lowValidBytes: ByteArray? = null
+        var highOversizedQuality: Float? = initialHighOversizedQuality
+        var lastMeasuredQuality = initialProbeQuality
+        var lastMeasuredSizeBytes = 0L
+        var lastOversizeBytes: ByteArray? = null
+        var probedMinQuality = false
+        var probeQuality = initialProbeQuality
+
+        for (attempt in 0 until maxAttempts) {
+            currentCoroutineContext().ensureActive()
+            if (probeQuality <= MIN_FALLBACK_QUALITY + 0.5f) {
+                probedMinQuality = true
+            }
+            onAttempt(probeQuality)
+            val bytes = encode(probeQuality)
+            val sizeBytes = bytes.size.toLong()
+            lastMeasuredQuality = probeQuality
+            lastMeasuredSizeBytes = sizeBytes
+
+            if (sizeBytes <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
+                lowValidQuality = probeQuality
+                lowValidBytes = bytes
+                if (sizeBytes >= OPTIMAL_SEARCH_STOP_BYTES || probeQuality >= MAX_SEARCH_QUALITY - 0.5f) {
+                    break
+                }
+                val ceiling = highOversizedQuality
+                if (ceiling != null) {
+                    if (ceiling - probeQuality <= QUALITY_CONVERGENCE_DELTA) break
+                    probeQuality = (probeQuality + ceiling) / 2f
+                } else {
+                    val nextUp = if (useRatioUpwardJump) {
+                        val ratioUp = TARGET_SAFE_BYTES.toFloat() / sizeBytes.coerceAtLeast(1L).toFloat()
+                        if (ratioUp >= 1.5f) {
+                            MAX_SEARCH_QUALITY
+                        } else {
+                            (probeQuality + ((MAX_SEARCH_QUALITY - probeQuality) * 0.6f).coerceAtLeast(10f))
+                                .coerceAtMost(MAX_SEARCH_QUALITY)
+                        }
+                    } else {
+                        (probeQuality + 22f).coerceAtMost(MAX_SEARCH_QUALITY)
+                    }
+                    if (nextUp - probeQuality < 2f) break
+                    probeQuality = nextUp
+                }
+            } else {
+                highOversizedQuality = probeQuality
+                lastOversizeBytes = bytes
+                val floor = lowValidQuality
+                if (floor != null) {
+                    if (probeQuality - floor <= QUALITY_CONVERGENCE_DELTA) break
+                    probeQuality = (floor + probeQuality) / 2f
+                } else {
+                    if (probeQuality <= minAcceptableQuality + 0.5f) break
+                    val nextDown = estimateNextQuality(probeQuality, sizeBytes)
+                        .coerceIn(minAcceptableQuality, (probeQuality - 6f).coerceAtLeast(minAcceptableQuality))
+                    probeQuality = if (isLastStage && attempt == maxAttempts - 2 && nextDown > MIN_FALLBACK_QUALITY + 1f) {
+                        MIN_FALLBACK_QUALITY
+                    } else {
+                        nextDown
+                    }
+                }
+            }
+        }
+
+        if (lowValidBytes == null && isLastStage && !probedMinQuality) {
+            currentCoroutineContext().ensureActive()
+            onAttempt(MIN_FALLBACK_QUALITY)
+            val fallbackBytes = encode(MIN_FALLBACK_QUALITY)
+            lastMeasuredQuality = MIN_FALLBACK_QUALITY
+            lastMeasuredSizeBytes = fallbackBytes.size.toLong()
+            if (fallbackBytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
+                lowValidQuality = MIN_FALLBACK_QUALITY
+                lowValidBytes = fallbackBytes
+            } else {
+                lastOversizeBytes = fallbackBytes
+            }
+        }
+
+        return StageQualitySearchOutcome(
+            validQuality = lowValidQuality,
+            validBytes = lowValidBytes,
+            lastMeasuredQuality = lastMeasuredQuality,
+            lastMeasuredSizeBytes = lastMeasuredSizeBytes,
+            lastOversizeBytes = lastOversizeBytes,
         )
     }
 
@@ -1336,111 +1415,45 @@ object AnimatedStickerEncoder {
             val isLastStage = stageIdx == stages.lastIndex
             val minAcceptableQuality = if (isLastStage) MIN_FALLBACK_QUALITY else stage.minAcceptableQuality
 
-            var lowValidQuality: Float? = null
-            var lowValidBytes: ByteArray? = null
-            var highOversizedQuality: Float? = if (stageIdx == 0) initialQuality else null
-            var probeQuality = if (stageIdx == 0) {
+            val initialProbeQuality = if (stageIdx == 0) {
                 estimateNextQuality(initialQuality, initialBytes.size.toLong())
                     .coerceIn(minAcceptableQuality, (initialQuality - 4f).coerceAtLeast(minAcceptableQuality))
             } else {
                 // Predecir tamaño a partir de la última medición real para converger o descartar en 1 intento
                 val frameRatio = stage.schedule.size.toDouble() / lastMeasured.frameCount.coerceAtLeast(1).toDouble()
                 val resRatio = (stage.internalResolutionPx.toDouble() / lastMeasured.internalResolutionPx.toDouble()).pow(1.2)
-                val predictedAtRefQ = (lastMeasured.sizeBytes.toDouble() * frameRatio * resRatio)
-                    .roundToLong()
-                    .coerceAtLeast(1L)
-                val qScaleToMin = if (minAcceptableQuality < lastMeasured.quality) {
-                    0.35 + 0.65 * (minAcceptableQuality / lastMeasured.quality.coerceAtLeast(1f))
-                } else {
-                    1.0
-                }
-                val predictedAtMinQ = (predictedAtRefQ * qScaleToMin).roundToLong()
-                when {
-                    !isLastStage && predictedAtMinQ > (PackValidator.MAX_ANIMATED_STICKER_BYTES * 1.05).toLong() -> {
-                        // Si la predicción ya desborda incluso en el mínimo, probar el mínimo primero
-                        minAcceptableQuality
-                    }
-                    predictedAtRefQ <= TARGET_SAFE_BYTES -> {
-                        val ratioUp = TARGET_SAFE_BYTES.toFloat() / predictedAtRefQ.toFloat()
-                        (lastMeasured.quality * ratioUp.coerceAtMost(1.45f))
-                            .coerceIn(minAcceptableQuality, FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality))
-                    }
-                    else -> {
-                        estimateNextQuality(lastMeasured.quality, predictedAtRefQ)
-                            .coerceIn(minAcceptableQuality, FALLBACK_STAGE_START_QUALITY.coerceAtLeast(minAcceptableQuality))
-                    }
-                }
-            }
-
-            for (attempt in 0 until MAX_STAGE_ATTEMPTS) {
-                currentCoroutineContext().ensureActive()
-                onAttempt(probeQuality, false)
-                val bytes = encodeFast(stage.schedule, probeQuality, stage.internalResolutionPx)
-                val sizeBytes = bytes.size.toLong()
-                lastMeasured = MeasuredProbe(
-                    frameCount = stage.schedule.size,
-                    internalResolutionPx = stage.internalResolutionPx,
-                    quality = probeQuality,
-                    sizeBytes = sizeBytes,
+                predictStageStartQuality(
+                    lastMeasuredQuality = lastMeasured.quality,
+                    lastMeasuredSizeBytes = lastMeasured.sizeBytes,
+                    frameRatio = frameRatio,
+                    resRatio = resRatio,
+                    minAcceptableQuality = minAcceptableQuality,
+                    isLastStage = isLastStage,
                 )
-
-                if (sizeBytes <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
-                    lowValidQuality = probeQuality
-                    lowValidBytes = bytes
-                    if (sizeBytes >= OPTIMAL_SEARCH_STOP_BYTES || probeQuality >= MAX_SEARCH_QUALITY - 0.5f) {
-                        return AnimatedSearchSelection(
-                            schedule = stage.schedule,
-                            quality = probeQuality,
-                            bytes = bytes,
-                            targetFps = stage.targetFps,
-                            durationTrimmed = stage.trimmed,
-                            internalResolutionPx = stage.internalResolutionPx,
-                        )
-                    }
-                    val ceiling = highOversizedQuality
-                    if (ceiling != null) {
-                        if (ceiling - probeQuality <= QUALITY_CONVERGENCE_DELTA) break
-                        probeQuality = (probeQuality + ceiling) / 2f
-                    } else {
-                        val nextUp = (probeQuality + 22f).coerceAtMost(MAX_SEARCH_QUALITY)
-                        if (nextUp - probeQuality < 2f) break
-                        probeQuality = nextUp
-                    }
-                } else {
-                    highOversizedQuality = probeQuality
-                    val floor = lowValidQuality
-                    if (floor != null) {
-                        if (probeQuality - floor <= QUALITY_CONVERGENCE_DELTA) break
-                        probeQuality = (floor + probeQuality) / 2f
-                    } else {
-                        if (probeQuality <= minAcceptableQuality + 0.5f) break
-                        val nextDown = estimateNextQuality(probeQuality, sizeBytes)
-                            .coerceIn(minAcceptableQuality, (probeQuality - 6f).coerceAtLeast(minAcceptableQuality))
-                        probeQuality = if (isLastStage && attempt == MAX_STAGE_ATTEMPTS - 2 && nextDown > MIN_FALLBACK_QUALITY + 1f) {
-                            MIN_FALLBACK_QUALITY
-                        } else {
-                            nextDown
-                        }
-                    }
-                }
             }
 
-            // En la última etapa de emergencia, probar explícitamente el mínimo absoluto antes de rendirse
-            if (lowValidBytes == null && isLastStage) {
-                currentCoroutineContext().ensureActive()
-                onAttempt(MIN_FALLBACK_QUALITY, false)
-                val fallbackBytes = encodeFast(stage.schedule, MIN_FALLBACK_QUALITY, stage.internalResolutionPx)
-                if (fallbackBytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES) {
-                    lowValidQuality = MIN_FALLBACK_QUALITY
-                    lowValidBytes = fallbackBytes
-                }
-            }
+            val outcome = searchStageQuality(
+                initialProbeQuality = initialProbeQuality,
+                minAcceptableQuality = minAcceptableQuality,
+                isLastStage = isLastStage,
+                maxAttempts = MAX_STAGE_ATTEMPTS,
+                initialHighOversizedQuality = if (stageIdx == 0) initialQuality else null,
+                useRatioUpwardJump = false,
+                onAttempt = { quality -> onAttempt(quality, false) },
+                encode = { quality -> encodeFast(stage.schedule, quality, stage.internalResolutionPx) },
+            )
+            lastMeasured = MeasuredProbe(
+                frameCount = stage.schedule.size,
+                internalResolutionPx = stage.internalResolutionPx,
+                quality = outcome.lastMeasuredQuality,
+                sizeBytes = outcome.lastMeasuredSizeBytes,
+            )
 
-            if (lowValidBytes != null && lowValidQuality != null) {
+            if (outcome.validBytes != null && outcome.validQuality != null) {
                 return AnimatedSearchSelection(
                     schedule = stage.schedule,
-                    quality = lowValidQuality,
-                    bytes = lowValidBytes,
+                    quality = outcome.validQuality,
+                    bytes = outcome.validBytes,
                     targetFps = stage.targetFps,
                     durationTrimmed = stage.trimmed,
                     internalResolutionPx = stage.internalResolutionPx,

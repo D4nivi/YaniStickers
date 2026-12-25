@@ -15,6 +15,7 @@ import io.github.danivi.yanistickers.data.animated.EncodedAnimatedWebpResult
 import io.github.danivi.yanistickers.data.animated.FrameSamplingPlanner
 import io.github.danivi.yanistickers.data.animated.InternalResolutionOption
 import io.github.danivi.yanistickers.data.audio.AudioTrackExtractor
+import io.github.danivi.yanistickers.data.audio.EncodedStickerAudio
 import io.github.danivi.yanistickers.data.image.FramingMode
 import io.github.danivi.yanistickers.data.image.FramingSnapGuides
 import io.github.danivi.yanistickers.data.pack.LocalPackStore
@@ -56,6 +57,7 @@ data class AnimatedOutputAdjustmentState(
     val previewGeneration: Int = 0,
     val minFps: Int = AnimatedStickerEncoder.MIN_SELECTABLE_FPS,
     val maxFps: Int = AnimatedStickerEncoder.MAX_OUTPUT_FPS,
+    val isMaxFpsCapped: Boolean = false,
     val selectedFps: Int = 15,
     val selectedQuality: Float = 70f,
     val isQualityManual: Boolean = false,
@@ -181,7 +183,8 @@ data class AnimatedStickerCreatorUiState(
 
 /**
  * ViewModel para previsualizar en tiempo real vídeo, GIF o WebP animado sin reconversión previa y
- * convertir a WebP animado (`≤ 500 KB`, `≤ 10 s`) únicamente al pulsar «Guardar sticker».
+ * ajustar FPS, resolución interna y calidad con vista previa WebP real (`≤ 500 KB`, `≤ 10 s`) antes
+ * de guardar el sticker en el pack.
  */
 class AnimatedStickerCreatorViewModel(
     application: Application,
@@ -599,11 +602,19 @@ class AnimatedStickerCreatorViewModel(
                 currentEncodedResult = autoResult
 
                 val effectiveFps = resolveEffectiveFps(autoResult, session)
+                val safeSpeed = current.speedMultiplier.coerceIn(
+                    FrameSamplingPlanner.MIN_SPEED_MULTIPLIER,
+                    FrameSamplingPlanner.MAX_SPEED_MULTIPLIER,
+                ).toDouble()
+                val isMaxFpsCapped = probe.sourceFps != null &&
+                    probe.sourceFps.isFinite() &&
+                    (probe.sourceFps.toDouble() * safeSpeed) > (session.maxFps.toDouble() + 0.5)
                 val initialAdjustment = AnimatedOutputAdjustmentState(
                     previewFile = previewFile,
                     previewGeneration = generation,
                     minFps = session.minFps,
                     maxFps = session.maxFps,
+                    isMaxFpsCapped = isMaxFpsCapped,
                     selectedFps = effectiveFps,
                     selectedQuality = autoResult.quality,
                     isQualityManual = false,
@@ -659,6 +670,13 @@ class AnimatedStickerCreatorViewModel(
         val currentAdj = _uiState.value.outputAdjustment ?: return
         if (_uiState.value.isSaving) return
         val safeFps = fps.coerceIn(session.minFps, session.maxFps)
+        if (!currentAdj.isUpdatingPreview &&
+            currentAdj.selectedFps == safeFps &&
+            !currentAdj.isQualityManual &&
+            !currentAdj.durationTrimmed
+        ) {
+            return
+        }
 
         launchPreviewUpdate(
             optimisticUpdate = { adj ->
@@ -742,6 +760,12 @@ class AnimatedStickerCreatorViewModel(
             AnimatedStickerEncoder.MIN_MANUAL_QUALITY,
             AnimatedStickerEncoder.MAX_MANUAL_QUALITY,
         )
+        if (!currentAdj.isUpdatingPreview &&
+            !currentAdj.durationTrimmed &&
+            currentAdj.selectedQuality.roundToInt() == safeQuality.roundToInt()
+        ) {
+            return
+        }
         val effectiveResPx = currentAdj.resolutionOption.resolutionPx ?: currentAdj.resolvedResolutionPx
 
         launchPreviewUpdate(
@@ -850,28 +874,7 @@ class AnimatedStickerCreatorViewModel(
             }
             try {
                 val encodedAudio = if (hasAudio) {
-                    val maxSoundMs = encoded.totalDurationMs.coerceIn(1L, PackValidator.MAX_SOUND_DURATION_MS)
-                    withContext(Dispatchers.Default) {
-                        when (val audio = current.audioSelection) {
-                            StickerAudioSelection.None -> null
-                            StickerAudioSelection.VideoTrack -> {
-                                StickerAudioEncoder.encodeVideoAudio(
-                                    videoFile = probe.sourceFile,
-                                    trimStartMs = current.trimStartMs,
-                                    trimEndMs = current.effectiveTrimEndMs,
-                                    speedMultiplier = current.speedMultiplier,
-                                    maxDurationMs = maxSoundMs,
-                                    loopMultiplier = encoded.loopMultiplier,
-                                )
-                            }
-                            is StickerAudioSelection.ExternalFile -> {
-                                StickerAudioEncoder.encodeExternalAudio(
-                                    probe = audio.probe,
-                                    maxDurationMs = maxSoundMs,
-                                )
-                            }
-                        }
-                    }
+                    encodeSelectedAudio(current, probe, encoded)
                 } else {
                     null
                 }
@@ -894,20 +897,7 @@ class AnimatedStickerCreatorViewModel(
                     ) ?: error("No se encontró el pack.")
                 }
 
-                val trimNotice = if (encoded.durationTrimmed) {
-                    val secondsText = String.format(
-                        Locale.forLanguageTag("es-ES"),
-                        "%.1f",
-                        encoded.totalDurationMs / 1000.0,
-                    )
-                    if (encodedAudio != null) {
-                        "El sticker y su audio se recortaron a $secondsText s para no superar los 500 KB de WhatsApp."
-                    } else {
-                        "La duración se recortó a $secondsText s para no superar los 500 KB de WhatsApp."
-                    }
-                } else {
-                    null
-                }
+                val trimNotice = buildTrimNotice(encoded, hasEncodedAudio = encodedAudio != null)
 
                 clearPreparedSession()
                 _uiState.update {
@@ -1183,28 +1173,7 @@ class AnimatedStickerCreatorViewModel(
                             saveStatus = "Procesando audio...",
                         )
                     }
-                    val maxSoundMs = encoded.totalDurationMs.coerceIn(1L, PackValidator.MAX_SOUND_DURATION_MS)
-                    withContext(Dispatchers.Default) {
-                        when (val audio = current.audioSelection) {
-                            StickerAudioSelection.None -> null
-                            StickerAudioSelection.VideoTrack -> {
-                                StickerAudioEncoder.encodeVideoAudio(
-                                    videoFile = probe.sourceFile,
-                                    trimStartMs = current.trimStartMs,
-                                    trimEndMs = current.effectiveTrimEndMs,
-                                    speedMultiplier = current.speedMultiplier,
-                                    maxDurationMs = maxSoundMs,
-                                    loopMultiplier = encoded.loopMultiplier,
-                                )
-                            }
-                            is StickerAudioSelection.ExternalFile -> {
-                                StickerAudioEncoder.encodeExternalAudio(
-                                    probe = audio.probe,
-                                    maxDurationMs = maxSoundMs,
-                                )
-                            }
-                        }
-                    }
+                    encodeSelectedAudio(current, probe, encoded)
                 } else {
                     null
                 }
@@ -1238,20 +1207,7 @@ class AnimatedStickerCreatorViewModel(
                     }
                 }
 
-                val trimNotice = if (encoded.durationTrimmed) {
-                    val secondsText = String.format(
-                        Locale.forLanguageTag("es-ES"),
-                        "%.1f",
-                        encoded.totalDurationMs / 1000.0,
-                    )
-                    if (encodedAudio != null) {
-                        "El sticker y su audio se recortaron a $secondsText s para no superar los 500 KB de WhatsApp."
-                    } else {
-                        "La duración se recortó a $secondsText s para no superar los 500 KB de WhatsApp."
-                    }
-                } else {
-                    null
-                }
+                val trimNotice = buildTrimNotice(encoded, hasEncodedAudio = encodedAudio != null)
 
                 _uiState.update {
                     it.copy(
@@ -1282,6 +1238,52 @@ class AnimatedStickerCreatorViewModel(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun encodeSelectedAudio(
+        current: AnimatedStickerCreatorUiState,
+        probe: AnimatedSourceProbe,
+        encoded: EncodedAnimatedWebpResult,
+    ): EncodedStickerAudio? {
+        val maxSoundMs = encoded.totalDurationMs.coerceIn(1L, PackValidator.MAX_SOUND_DURATION_MS)
+        return withContext(Dispatchers.Default) {
+            when (val audio = current.audioSelection) {
+                StickerAudioSelection.None -> null
+                StickerAudioSelection.VideoTrack -> {
+                    StickerAudioEncoder.encodeVideoAudio(
+                        videoFile = probe.sourceFile,
+                        trimStartMs = current.trimStartMs,
+                        trimEndMs = current.effectiveTrimEndMs,
+                        speedMultiplier = current.speedMultiplier,
+                        maxDurationMs = maxSoundMs,
+                        loopMultiplier = encoded.loopMultiplier,
+                    )
+                }
+                is StickerAudioSelection.ExternalFile -> {
+                    StickerAudioEncoder.encodeExternalAudio(
+                        probe = audio.probe,
+                        maxDurationMs = maxSoundMs,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun buildTrimNotice(
+        encoded: EncodedAnimatedWebpResult,
+        hasEncodedAudio: Boolean,
+    ): String? {
+        if (!encoded.durationTrimmed) return null
+        val secondsText = String.format(
+            Locale.forLanguageTag("es-ES"),
+            "%.1f",
+            encoded.totalDurationMs / 1000.0,
+        )
+        return if (hasEncodedAudio) {
+            "El sticker y su audio se recortaron a $secondsText s para no superar los 500 KB de WhatsApp."
+        } else {
+            "La duración se recortó a $secondsText s para no superar los 500 KB de WhatsApp."
         }
     }
 

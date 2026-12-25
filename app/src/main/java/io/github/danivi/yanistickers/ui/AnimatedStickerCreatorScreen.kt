@@ -590,7 +590,12 @@ private fun AnimatedOutputAdjustmentContent(
                                     },
                                     enabled = controlsEnabled,
                                     label = {
-                                        Text(if (isMax) "Original ($preset fps)" else "$preset fps")
+                                        val maxLabel = if (adjustment.isMaxFpsCapped) {
+                                            "Máx. ($preset fps)"
+                                        } else {
+                                            "Original ($preset fps)"
+                                        }
+                                        Text(if (isMax) maxLabel else "$preset fps")
                                     },
                                 )
                             }
@@ -792,7 +797,7 @@ private fun EmptyAnimatedSelectionCard(
                     tint = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "Elige un vídeo o GIF (o importa un WebP/GIF desde Archivos). Se convertirá a WebP animado al guardar.",
+                    text = "Elige un vídeo o GIF (o importa un WebP/GIF desde Archivos). Podrás ajustar encuadre, duración y calidad antes de guardarlo.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

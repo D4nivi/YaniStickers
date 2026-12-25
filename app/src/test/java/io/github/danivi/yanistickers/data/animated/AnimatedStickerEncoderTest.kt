@@ -459,4 +459,35 @@ class AnimatedStickerEncoderTest {
         assertFalse(selection.durationTrimmed)
         assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
     }
+
+    @Test
+    fun searchQualityForFixedSchedule_autoDropsToCompact320AndFlagsOversizeWhenUnfittable() = runBlocking {
+        // 160 frames fijos muy complejos: ni 512, ni 384 ni 320 px caben en 500 KB incluso a calidad mínima
+        val schedule = List(160) { SampledSourceFrame(sourceIndex = it, outputDurationMs = 42) }
+        val testedResolutions = mutableSetOf<Int>()
+
+        val result = AnimatedStickerEncoder.searchQualityForFixedSchedule(
+            schedule = schedule,
+            resolutionOption = InternalResolutionOption.AUTO,
+            loopMultiplier = 1,
+        ) { fixed, quality, internalResPx ->
+            testedResolutions += internalResPx
+            val resFactor = (internalResPx.toFloat() / 512f).pow(1.2f)
+            val bytesPerFrame = (6_500f + quality * 90f) * resFactor
+            ByteArray((fixed.size * bytesPerFrame).roundToInt())
+        }
+
+        assertEquals(
+            setOf(
+                AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX,
+                AnimatedStickerEncoder.MEDIUM_INTERNAL_RESOLUTION_PX,
+                AnimatedStickerEncoder.COMPACT_INTERNAL_RESOLUTION_PX,
+            ),
+            testedResolutions,
+        )
+        assertTrue("Debe marcar exceedsSizeLimit cuando ni 320 px al mínimo cabe", result.exceedsSizeLimit)
+        assertEquals(AnimatedStickerEncoder.COMPACT_INTERNAL_RESOLUTION_PX, result.internalResolutionPx)
+        assertEquals(AnimatedStickerEncoder.MIN_MANUAL_QUALITY, result.quality)
+        assertTrue(result.bytes.size.toLong() > PackValidator.MAX_ANIMATED_STICKER_BYTES)
+    }
 }

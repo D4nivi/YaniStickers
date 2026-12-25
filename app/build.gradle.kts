@@ -31,8 +31,8 @@ android {
         applicationId = "io.github.danivi.yanistickers"
         minSdk = 30
         targetSdk = 37
-        versionCode = ciVersionCode ?: 10003
-        versionName = ciVersionName ?: "1.0.3"
+        versionCode = ciVersionCode ?: 10004
+        versionName = ciVersionName ?: "1.0.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

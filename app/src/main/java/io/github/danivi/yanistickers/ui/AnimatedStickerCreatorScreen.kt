@@ -57,7 +57,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -445,15 +444,25 @@ private fun AnimatedOutputAdjustmentContent(
     var sliderFps by remember(adjustment.minFps, adjustment.maxFps) {
         mutableFloatStateOf(adjustment.selectedFps.toFloat())
     }
+    var isDraggingFps by remember(adjustment.minFps, adjustment.maxFps) {
+        mutableStateOf(false)
+    }
     var sliderQuality by remember {
         mutableFloatStateOf(adjustment.selectedQuality)
     }
-
-    LaunchedEffect(adjustment.selectedFps) {
-        sliderFps = adjustment.selectedFps.toFloat()
+    var isDraggingQuality by remember {
+        mutableStateOf(false)
     }
-    LaunchedEffect(adjustment.selectedQuality) {
-        sliderQuality = adjustment.selectedQuality
+
+    LaunchedEffect(adjustment.selectedFps, isDraggingFps) {
+        if (!isDraggingFps) {
+            sliderFps = adjustment.selectedFps.toFloat()
+        }
+    }
+    LaunchedEffect(adjustment.selectedQuality, isDraggingQuality) {
+        if (!isDraggingQuality) {
+            sliderQuality = adjustment.selectedQuality
+        }
     }
 
     val controlsEnabled = !isSaving
@@ -556,9 +565,11 @@ private fun AnimatedOutputAdjustmentContent(
                         Slider(
                             value = sliderFps.coerceIn(adjustment.minFps.toFloat(), adjustment.maxFps.toFloat()),
                             onValueChange = { value ->
+                                isDraggingFps = true
                                 sliderFps = value.roundToInt().toFloat()
                             },
                             onValueChangeFinished = {
+                                isDraggingFps = false
                                 onFpsCommitted(sliderFps.roundToInt())
                             },
                             valueRange = adjustment.minFps.toFloat()..adjustment.maxFps.toFloat(),
@@ -573,6 +584,7 @@ private fun AnimatedOutputAdjustmentContent(
                                 FilterChip(
                                     selected = adjustment.selectedFps == preset,
                                     onClick = {
+                                        isDraggingFps = false
                                         sliderFps = preset.toFloat()
                                         onFpsCommitted(preset)
                                     },
@@ -646,9 +658,11 @@ private fun AnimatedOutputAdjustmentContent(
                             AnimatedStickerEncoder.MAX_MANUAL_QUALITY,
                         ),
                         onValueChange = { value ->
+                            isDraggingQuality = true
                             sliderQuality = value.roundToInt().toFloat()
                         },
                         onValueChangeFinished = {
+                            isDraggingQuality = false
                             onQualityCommitted(sliderQuality.roundToInt().toFloat())
                         },
                         valueRange = AnimatedStickerEncoder.MIN_MANUAL_QUALITY..AnimatedStickerEncoder.MAX_MANUAL_QUALITY,
@@ -705,7 +719,7 @@ private fun EncodedWebpPreviewBox(
             drawTransparencyCheckerboard(cellSizePx = 16.dp.toPx())
         }
 
-        if (previewFile != null && previewFile.isFile) {
+        if (previewFile != null) {
             val requestKey = "${previewFile.absolutePath}#$previewGeneration"
             val request = remember(requestKey) {
                 ImageRequest.Builder(context)
@@ -721,9 +735,11 @@ private fun EncodedWebpPreviewBox(
                 model = request,
                 imageLoader = imageLoader,
             )
-            val painterState by painter.state.collectAsState()
-            if (painterState is AsyncImagePainter.State.Success) {
-                lastSuccessPainter = (painterState as AsyncImagePainter.State.Success).painter
+            val painterState by painter.state.collectAsStateWithLifecycle()
+            LaunchedEffect(painterState) {
+                if (painterState is AsyncImagePainter.State.Success) {
+                    lastSuccessPainter = (painterState as AsyncImagePainter.State.Success).painter
+                }
             }
             val fallbackPainter = lastSuccessPainter
             if (painterState !is AsyncImagePainter.State.Success && fallbackPainter != null) {

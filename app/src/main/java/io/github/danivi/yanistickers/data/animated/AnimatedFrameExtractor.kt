@@ -17,6 +17,7 @@ import io.github.danivi.yanistickers.validation.ImageContainerFormat
 import io.github.danivi.yanistickers.validation.ImageContainerInspector
 import io.github.danivi.yanistickers.validation.InspectedImageInfo
 import io.github.danivi.yanistickers.validation.PackValidator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -514,7 +515,7 @@ object AnimatedFrameExtractor {
         }
 
         val durationsOut = mutableListOf<Int>()
-        val hardwareOk = runCatching {
+        val hardwareResult = runCatching {
             HardwareVideoFrameExtractor.extractFrames(
                 videoFile = probe.sourceFile,
                 samplePoints = samplePoints,
@@ -523,7 +524,11 @@ object AnimatedFrameExtractor {
                 durationsOut += durationMs
                 onFrameRgba(idx, samplePoints.size, durationMs, rgbaBuffer)
             }
-        }.isSuccess
+        }
+        hardwareResult.exceptionOrNull()?.let { error ->
+            if (error is CancellationException) throw error
+        }
+        val hardwareOk = hardwareResult.isSuccess
 
         if (hardwareOk && durationsOut.size >= 2) {
             return durationsOut

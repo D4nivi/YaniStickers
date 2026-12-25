@@ -414,6 +414,7 @@ object AnimatedStickerEncoder {
             onProgress(monotonic, msg)
         }
 
+        val coroutineContext = currentCoroutineContext()
         try {
             emitProgress(0.02f, "Extrayendo frames...")
             val baseDurations = RawRgbaSequenceWriter(rawFramesFile, sizePx).use { writer ->
@@ -425,6 +426,7 @@ object AnimatedStickerEncoder {
                     videoFps = extractionVideoFps,
                     speedMultiplier = safeSpeed,
                 ) { idx, totalEst, _, directRgbaBuffer ->
+                    coroutineContext.ensureActive()
                     writer.writeBuffer(directRgbaBuffer)
                     val frac = ((idx + 1).toFloat() / totalEst.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                     emitProgress(0.04f + frac * 0.92f, "Extrayendo frames (${idx + 1}/$totalEst)...")
@@ -981,6 +983,7 @@ object AnimatedStickerEncoder {
 
             emitProgress(0.02f, "Convirtiendo y guardando...")
 
+            val coroutineContext = currentCoroutineContext()
             // Pasada 1: decodificar y codificar en paralelo guardando RGBA en disco para reintentos sin redecodificar
             var pass1Bytes: ByteArray? = null
             val baseDurations: List<Int>
@@ -1001,6 +1004,7 @@ object AnimatedStickerEncoder {
                         videoFps = initialVideoFps,
                         speedMultiplier = safeSpeed,
                     ) { idx, totalEst, durationMs, directRgbaBuffer ->
+                        coroutineContext.ensureActive()
                         writer.writeBuffer(directRgbaBuffer)
                         encoder.addRgbaBufferFrame(
                             directRgbaBuffer = directRgbaBuffer,
@@ -1276,7 +1280,7 @@ object AnimatedStickerEncoder {
         // Fase 2: 384 px suave (sobre lienzo 512×512), duración completa, 12 → 10 fps
         addStage(
             maxDurMs = baseTotalMs,
-            targetFps = if (startFps > 12) 12 else null,
+            targetFps = if (startFps > 12) 12 else initialTargetFps,
             internalResPx = MEDIUM_INTERNAL_RESOLUTION_PX,
             minQuality = 30f,
             trimmed = false,
@@ -1288,7 +1292,7 @@ object AnimatedStickerEncoder {
         // Fase 3: 320 px suave (sobre lienzo 512×512), duración completa, 10 → 8 → 6 fps
         addStage(
             maxDurMs = baseTotalMs,
-            targetFps = if (startFps > 10) 10 else null,
+            targetFps = if (startFps > 10) 10 else initialTargetFps,
             internalResPx = COMPACT_INTERNAL_RESOLUTION_PX,
             minQuality = 26f,
             trimmed = false,
@@ -1306,7 +1310,7 @@ object AnimatedStickerEncoder {
         for (capMs in trimCaps) {
             addStage(
                 maxDurMs = capMs,
-                targetFps = if (startFps > 8) 8 else null,
+                targetFps = if (startFps > 8) 8 else initialTargetFps,
                 internalResPx = COMPACT_INTERNAL_RESOLUTION_PX,
                 minQuality = 18f,
                 trimmed = true,

@@ -426,4 +426,37 @@ class AnimatedStickerEncoderTest {
         assertTrue(selection.quality > 64f)
         assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
     }
+
+    @Test
+    fun searchBestScheduleAndQuality_preservesInitialTargetFpsInSoftResolutionStagesOnOverflow() = runBlocking {
+        // Sesión extraída a 24 fps (168 frames, ~7 s), arranque automático a 10 fps que supera 500 KB a 512 px
+        // pero cabe a 384 px manteniendo 10 fps (~70 frames) sin saltar nunca de vuelta a 24 fps (168 frames)
+        val durations24Fps = List(168) { 42 }
+        val initialBytes = ByteArray(900 * 1024)
+        var maxTestedFrames = 0
+
+        val selection = AnimatedStickerEncoder.searchBestScheduleAndQuality(
+            baseDurations = durations24Fps,
+            initialQuality = 54f,
+            initialBytes = initialBytes,
+            startFps = 10,
+            loopMultiplier = 1,
+            initialTargetFps = 10,
+        ) { schedule, quality, internalResPx ->
+            if (schedule.size > maxTestedFrames) maxTestedFrames = schedule.size
+            val resFactor = (internalResPx.toFloat() / 512f).pow(1.4f)
+            val bytesPerFrame = (5_800f + quality * 80f) * resFactor
+            ByteArray((schedule.size * bytesPerFrame).roundToInt().coerceAtLeast(1024))
+        }
+
+        assertTrue(
+            "Ninguna etapa debe volver a probar los 168 frames de 24 fps (máximo probado: $maxTestedFrames)",
+            maxTestedFrames <= 80,
+        )
+        assertEquals(10, selection.targetFps)
+        assertEquals(AnimatedStickerEncoder.MEDIUM_INTERNAL_RESOLUTION_PX, selection.internalResolutionPx)
+        assertTrue("Debe conservar ~70 frames (10 fps), tuvo ${selection.schedule.size}", selection.schedule.size in 65..76)
+        assertFalse(selection.durationTrimmed)
+        assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+    }
 }

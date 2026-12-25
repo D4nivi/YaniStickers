@@ -28,14 +28,18 @@ import io.github.danivi.yanistickers.validation.PackValidator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -195,10 +199,12 @@ class AnimatedStickerCreatorViewModel(
     private var preparedSession: AnimatedPreparedSession? = null
     private var initialAutoResult: EncodedAnimatedWebpResult? = null
     private var currentEncodedResult: EncodedAnimatedWebpResult? = null
-    private var previewGenerationCounter: Int = 0
+    private var lastCommittedAdjustment: AnimatedOutputAdjustmentState? = null
+    private val previewGenerationCounter = AtomicInteger(0)
     private var loadSessionJob: Job? = null
     private var audioProbeJob: Job? = null
     private var previewUpdateJob: Job? = null
+    private var cleanupJob: Job? = null
     private var saveJob: Job? = null
     private var currentSessionId: Long = -1L
     private var rawTransform: StickerFramingTransform = StickerFramingTransform()
@@ -209,8 +215,9 @@ class AnimatedStickerCreatorViewModel(
         loadSessionJob?.cancel()
         audioProbeJob?.cancel()
         previewUpdateJob?.cancel()
+        cleanupJob?.cancel()
         saveJob?.cancel()
-        clearPreparedSession()
+        clearPreparedSession(immediateCleanup = true)
         releaseProbeAndTempFiles(createFreshDir = true)
         rawTransform = StickerFramingTransform()
         val isEdit = editingStickerIndex != null
@@ -541,6 +548,7 @@ class AnimatedStickerCreatorViewModel(
                 )
             }
             var createdSession: AnimatedPreparedSession? = null
+            var createdPreviewFile: File? = null
             try {
                 val session = withContext(Dispatchers.Default) {
                     AnimatedStickerEncoder.prepareSession(
@@ -579,43 +587,49 @@ class AnimatedStickerCreatorViewModel(
                 }
 
                 val (previewFile, generation) = withContext(Dispatchers.IO) {
-                    writePreviewFile(autoResult.bytes)
+                    writePreviewFile(autoResult.bytes).also { (file, _) ->
+                        createdPreviewFile = file
+                    }
                 }
 
                 preparedSession = session
                 createdSession = null
+                createdPreviewFile = null
                 initialAutoResult = autoResult
                 currentEncodedResult = autoResult
 
                 val effectiveFps = resolveEffectiveFps(autoResult, session)
+                val initialAdjustment = AnimatedOutputAdjustmentState(
+                    previewFile = previewFile,
+                    previewGeneration = generation,
+                    minFps = session.minFps,
+                    maxFps = session.maxFps,
+                    selectedFps = effectiveFps,
+                    selectedQuality = autoResult.quality,
+                    isQualityManual = false,
+                    resolutionOption = InternalResolutionOption.AUTO,
+                    resolvedResolutionPx = autoResult.internalResolutionPx,
+                    sizeBytes = autoResult.sizeBytes,
+                    frameCount = autoResult.frameCount,
+                    totalDurationMs = autoResult.totalDurationMs,
+                    durationTrimmed = autoResult.durationTrimmed,
+                    exceedsSizeLimit = autoResult.exceedsSizeLimit,
+                    isAutoDefaults = true,
+                    isUpdatingPreview = false,
+                    updateStatus = "",
+                )
+                lastCommittedAdjustment = initialAdjustment
                 _uiState.update { state ->
                     state.copy(
                         step = AnimatedCreatorStep.OUTPUT_ADJUSTMENT,
                         isPreparingPreview = false,
                         saveProgress = 0f,
                         saveStatus = "",
-                        outputAdjustment = AnimatedOutputAdjustmentState(
-                            previewFile = previewFile,
-                            previewGeneration = generation,
-                            minFps = session.minFps,
-                            maxFps = session.maxFps,
-                            selectedFps = effectiveFps,
-                            selectedQuality = autoResult.quality,
-                            isQualityManual = false,
-                            resolutionOption = InternalResolutionOption.AUTO,
-                            resolvedResolutionPx = autoResult.internalResolutionPx,
-                            sizeBytes = autoResult.sizeBytes,
-                            frameCount = autoResult.frameCount,
-                            totalDurationMs = autoResult.totalDurationMs,
-                            durationTrimmed = autoResult.durationTrimmed,
-                            exceedsSizeLimit = autoResult.exceedsSizeLimit,
-                            isAutoDefaults = true,
-                            isUpdatingPreview = false,
-                            updateStatus = "",
-                        ),
+                        outputAdjustment = initialAdjustment,
                     )
                 }
             } catch (cancelled: CancellationException) {
+                runCatching { createdPreviewFile?.delete() }
                 runCatching { createdSession?.close() }
                 _uiState.update {
                     it.copy(
@@ -626,6 +640,7 @@ class AnimatedStickerCreatorViewModel(
                 }
                 throw cancelled
             } catch (error: Throwable) {
+                runCatching { createdPreviewFile?.delete() }
                 runCatching { createdSession?.close() }
                 _uiState.update {
                     it.copy(
@@ -645,102 +660,82 @@ class AnimatedStickerCreatorViewModel(
         if (_uiState.value.isSaving) return
         val safeFps = fps.coerceIn(session.minFps, session.maxFps)
 
-        previewUpdateJob?.cancel()
-        previewUpdateJob = viewModelScope.launch {
-            _uiState.update { state ->
-                val adj = state.outputAdjustment ?: return@update state
-                state.copy(
-                    outputAdjustment = adj.copy(
-                        selectedFps = safeFps,
-                        isQualityManual = false,
-                        isAutoDefaults = false,
-                        isUpdatingPreview = true,
-                        updateStatus = "Ajustando calidad para $safeFps fps...",
-                    ),
-                )
-            }
-            try {
-                val encoded = withContext(Dispatchers.Default) {
-                    AnimatedStickerEncoder.fitQualityForFixedFps(
-                        session = session,
-                        targetFps = safeFps,
-                        resolutionOption = currentAdj.resolutionOption,
-                        onProgress = { status ->
-                            _uiState.update { state ->
-                                val adj = state.outputAdjustment ?: return@update state
-                                state.copy(outputAdjustment = adj.copy(updateStatus = status))
-                            }
-                        },
-                    )
-                }
-                applyUpdatedPreviewResult(
-                    encoded = encoded,
-                    session = session,
-                    resolutionOption = currentAdj.resolutionOption,
+        launchPreviewUpdate(
+            optimisticUpdate = { adj ->
+                adj.copy(
+                    selectedFps = safeFps,
                     isQualityManual = false,
                     isAutoDefaults = false,
+                    isUpdatingPreview = true,
+                    updateStatus = "Ajustando calidad para $safeFps fps...",
                 )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                handlePreviewUpdateError(error)
+            },
+        ) { activeSession ->
+            val encoded = withContext(Dispatchers.Default) {
+                AnimatedStickerEncoder.fitQualityForFixedFps(
+                    session = activeSession,
+                    targetFps = safeFps,
+                    resolutionOption = currentAdj.resolutionOption,
+                    onProgress = { status ->
+                        _uiState.update { state ->
+                            val adj = state.outputAdjustment ?: return@update state
+                            state.copy(outputAdjustment = adj.copy(updateStatus = status))
+                        }
+                    },
+                )
             }
+            applyUpdatedPreviewResult(
+                encoded = encoded,
+                session = activeSession,
+                resolutionOption = currentAdj.resolutionOption,
+                isQualityManual = false,
+                isAutoDefaults = false,
+            )
         }
     }
 
     fun onOutputResolutionSelected(option: InternalResolutionOption) {
-        val session = preparedSession ?: return
         val currentAdj = _uiState.value.outputAdjustment ?: return
         if (_uiState.value.isSaving) return
         if (currentAdj.resolutionOption == option && !currentAdj.isQualityManual && !currentAdj.isUpdatingPreview) {
             return
         }
 
-        previewUpdateJob?.cancel()
-        previewUpdateJob = viewModelScope.launch {
-            _uiState.update { state ->
-                val adj = state.outputAdjustment ?: return@update state
-                state.copy(
-                    outputAdjustment = adj.copy(
-                        resolutionOption = option,
-                        isQualityManual = false,
-                        isAutoDefaults = false,
-                        isUpdatingPreview = true,
-                        updateStatus = "Ajustando calidad...",
-                    ),
-                )
-            }
-            try {
-                val encoded = withContext(Dispatchers.Default) {
-                    AnimatedStickerEncoder.fitQualityForFixedFps(
-                        session = session,
-                        targetFps = currentAdj.selectedFps,
-                        resolutionOption = option,
-                        onProgress = { status ->
-                            _uiState.update { state ->
-                                val adj = state.outputAdjustment ?: return@update state
-                                state.copy(outputAdjustment = adj.copy(updateStatus = status))
-                            }
-                        },
-                    )
-                }
-                applyUpdatedPreviewResult(
-                    encoded = encoded,
-                    session = session,
+        launchPreviewUpdate(
+            optimisticUpdate = { adj ->
+                adj.copy(
                     resolutionOption = option,
                     isQualityManual = false,
                     isAutoDefaults = false,
+                    isUpdatingPreview = true,
+                    updateStatus = "Ajustando calidad...",
                 )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                handlePreviewUpdateError(error)
+            },
+        ) { activeSession ->
+            val encoded = withContext(Dispatchers.Default) {
+                AnimatedStickerEncoder.fitQualityForFixedFps(
+                    session = activeSession,
+                    targetFps = currentAdj.selectedFps,
+                    resolutionOption = option,
+                    onProgress = { status ->
+                        _uiState.update { state ->
+                            val adj = state.outputAdjustment ?: return@update state
+                            state.copy(outputAdjustment = adj.copy(updateStatus = status))
+                        }
+                    },
+                )
             }
+            applyUpdatedPreviewResult(
+                encoded = encoded,
+                session = activeSession,
+                resolutionOption = option,
+                isQualityManual = false,
+                isAutoDefaults = false,
+            )
         }
     }
 
     fun onOutputQualityCommitted(quality: Float) {
-        val session = preparedSession ?: return
         val currentAdj = _uiState.value.outputAdjustment ?: return
         if (_uiState.value.isSaving) return
         val safeQuality = quality.coerceIn(
@@ -749,65 +744,72 @@ class AnimatedStickerCreatorViewModel(
         )
         val effectiveResPx = currentAdj.resolutionOption.resolutionPx ?: currentAdj.resolvedResolutionPx
 
-        previewUpdateJob?.cancel()
-        previewUpdateJob = viewModelScope.launch {
-            _uiState.update { state ->
-                val adj = state.outputAdjustment ?: return@update state
-                state.copy(
-                    outputAdjustment = adj.copy(
-                        selectedQuality = safeQuality,
-                        isQualityManual = true,
-                        isAutoDefaults = false,
-                        isUpdatingPreview = true,
-                        updateStatus = "Generando vista previa...",
-                    ),
-                )
-            }
-            try {
-                val encoded = withContext(Dispatchers.Default) {
-                    AnimatedStickerEncoder.encodeManualFromSession(
-                        session = session,
-                        targetFps = currentAdj.selectedFps,
-                        quality = safeQuality,
-                        internalResolutionPx = effectiveResPx,
-                        onProgress = { status ->
-                            _uiState.update { state ->
-                                val adj = state.outputAdjustment ?: return@update state
-                                state.copy(outputAdjustment = adj.copy(updateStatus = status))
-                            }
-                        },
-                    )
-                }
-                applyUpdatedPreviewResult(
-                    encoded = encoded,
-                    session = session,
-                    resolutionOption = currentAdj.resolutionOption,
+        launchPreviewUpdate(
+            optimisticUpdate = { adj ->
+                adj.copy(
+                    selectedQuality = safeQuality,
                     isQualityManual = true,
                     isAutoDefaults = false,
+                    isUpdatingPreview = true,
+                    updateStatus = "Generando vista previa...",
                 )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                handlePreviewUpdateError(error)
+            },
+        ) { activeSession ->
+            val encoded = withContext(Dispatchers.Default) {
+                AnimatedStickerEncoder.encodeManualFromSession(
+                    session = activeSession,
+                    targetFps = currentAdj.selectedFps,
+                    quality = safeQuality,
+                    internalResolutionPx = effectiveResPx,
+                    onProgress = { status ->
+                        _uiState.update { state ->
+                            val adj = state.outputAdjustment ?: return@update state
+                            state.copy(outputAdjustment = adj.copy(updateStatus = status))
+                        }
+                    },
+                )
             }
+            applyUpdatedPreviewResult(
+                encoded = encoded,
+                session = activeSession,
+                resolutionOption = currentAdj.resolutionOption,
+                isQualityManual = true,
+                isAutoDefaults = false,
+            )
         }
     }
 
     fun resetOutputToAuto() {
-        val session = preparedSession ?: return
         val autoResult = initialAutoResult ?: return
         if (_uiState.value.isSaving) return
 
-        previewUpdateJob?.cancel()
+        launchPreviewUpdate { activeSession ->
+            applyUpdatedPreviewResult(
+                encoded = autoResult,
+                session = activeSession,
+                resolutionOption = InternalResolutionOption.AUTO,
+                isQualityManual = false,
+                isAutoDefaults = true,
+            )
+        }
+    }
+
+    private fun launchPreviewUpdate(
+        optimisticUpdate: (AnimatedOutputAdjustmentState) -> AnimatedOutputAdjustmentState = { it },
+        block: suspend (AnimatedPreparedSession) -> Unit,
+    ) {
+        val session = preparedSession ?: return
+        if (_uiState.value.isSaving) return
+        val previousJob = previewUpdateJob
+        _uiState.update { state ->
+            val adj = state.outputAdjustment ?: return@update state
+            state.copy(outputAdjustment = optimisticUpdate(adj))
+        }
         previewUpdateJob = viewModelScope.launch {
+            previousJob?.cancelAndJoin()
+            if (preparedSession !== session) return@launch
             try {
-                applyUpdatedPreviewResult(
-                    encoded = autoResult,
-                    session = session,
-                    resolutionOption = InternalResolutionOption.AUTO,
-                    isQualityManual = false,
-                    isAutoDefaults = true,
-                )
+                block(session)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -947,43 +949,62 @@ class AnimatedStickerCreatorViewModel(
         isAutoDefaults: Boolean,
     ) {
         val previousPreview = _uiState.value.outputAdjustment?.previewFile
-        val (previewFile, generation) = withContext(Dispatchers.IO) {
-            writePreviewFile(encoded.bytes, keepPreviousFile = previousPreview)
+        var writtenPreviewFile: File? = null
+        val (previewFile, generation) = try {
+            withContext(Dispatchers.IO) {
+                writePreviewFile(encoded.bytes, keepPreviousFile = previousPreview).also { (file, _) ->
+                    writtenPreviewFile = file
+                    if (!currentCoroutineContext().isActive) {
+                        file.delete()
+                        throw CancellationException()
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            runCatching { writtenPreviewFile?.delete() }
+            throw cancelled
+        }
+        if (preparedSession !== session) {
+            runCatching { previewFile.delete() }
+            return
         }
         currentEncodedResult = encoded
         val effectiveFps = resolveEffectiveFps(encoded, session)
+        val committed = (_uiState.value.outputAdjustment ?: return).copy(
+            previewFile = previewFile,
+            previewGeneration = generation,
+            selectedFps = effectiveFps,
+            selectedQuality = encoded.quality,
+            isQualityManual = isQualityManual,
+            resolutionOption = resolutionOption,
+            resolvedResolutionPx = encoded.internalResolutionPx,
+            sizeBytes = encoded.sizeBytes,
+            frameCount = encoded.frameCount,
+            totalDurationMs = encoded.totalDurationMs,
+            durationTrimmed = encoded.durationTrimmed,
+            exceedsSizeLimit = encoded.exceedsSizeLimit,
+            isAutoDefaults = isAutoDefaults,
+            isUpdatingPreview = false,
+            updateStatus = "",
+        )
+        lastCommittedAdjustment = committed
         _uiState.update { state ->
-            val adj = state.outputAdjustment ?: return@update state
-            state.copy(
-                outputAdjustment = adj.copy(
-                    previewFile = previewFile,
-                    previewGeneration = generation,
-                    selectedFps = effectiveFps,
-                    selectedQuality = encoded.quality,
-                    isQualityManual = isQualityManual,
-                    resolutionOption = resolutionOption,
-                    resolvedResolutionPx = encoded.internalResolutionPx,
-                    sizeBytes = encoded.sizeBytes,
-                    frameCount = encoded.frameCount,
-                    totalDurationMs = encoded.totalDurationMs,
-                    durationTrimmed = encoded.durationTrimmed,
-                    exceedsSizeLimit = encoded.exceedsSizeLimit,
-                    isAutoDefaults = isAutoDefaults,
-                    isUpdatingPreview = false,
-                    updateStatus = "",
-                ),
-            )
+            if (state.outputAdjustment == null) state else state.copy(outputAdjustment = committed)
         }
     }
 
     private fun handlePreviewUpdateError(error: Throwable) {
+        val fallback = lastCommittedAdjustment?.copy(
+            isUpdatingPreview = false,
+            updateStatus = "",
+        )
         _uiState.update { state ->
-            val adj = state.outputAdjustment
+            val restored = fallback ?: state.outputAdjustment?.copy(
+                isUpdatingPreview = false,
+                updateStatus = "",
+            )
             state.copy(
-                outputAdjustment = adj?.copy(
-                    isUpdatingPreview = false,
-                    updateStatus = "",
-                ),
+                outputAdjustment = restored,
                 message = error.message ?: "No se pudo actualizar la vista previa.",
             )
         }
@@ -994,7 +1015,7 @@ class AnimatedStickerCreatorViewModel(
         keepPreviousFile: File? = null,
     ): Pair<File, Int> {
         sessionDir.mkdirs()
-        val generation = ++previewGenerationCounter
+        val generation = previewGenerationCounter.incrementAndGet()
         val file = File(sessionDir, "preview_$generation.webp")
         file.writeBytes(bytes)
         // Limpiar vistas previas antiguas conservando solo la actual y la inmediatamente anterior para evitar parpadeos
@@ -1019,16 +1040,31 @@ class AnimatedStickerCreatorViewModel(
         return rawFps.coerceIn(session.minFps, session.maxFps)
     }
 
-    private fun clearPreparedSession() {
-        previewUpdateJob?.cancel()
+    private fun clearPreparedSession(immediateCleanup: Boolean = false) {
+        val jobToCancel = previewUpdateJob
         previewUpdateJob = null
-        runCatching { preparedSession?.close() }
+        val sessionToClose = preparedSession
         preparedSession = null
+        lastCommittedAdjustment = null
         initialAutoResult = null
         currentEncodedResult = null
-        sessionDir.listFiles { _, name ->
+        val previewFilesToDelete = sessionDir.listFiles { _, name ->
             name.startsWith("preview_") && name.endsWith(".webp")
-        }?.forEach { it.delete() }
+        }?.toList().orEmpty()
+
+        jobToCancel?.cancel()
+        if (immediateCleanup || jobToCancel == null || !jobToCancel.isActive) {
+            runCatching { sessionToClose?.close() }
+            previewFilesToDelete.forEach { it.delete() }
+        } else {
+            val previousCleanup = cleanupJob
+            cleanupJob = viewModelScope.launch(Dispatchers.IO) {
+                runCatching { previousCleanup?.join() }
+                runCatching { jobToCancel.join() }
+                runCatching { sessionToClose?.close() }
+                previewFilesToDelete.forEach { it.delete() }
+            }
+        }
     }
 
     fun save() {
@@ -1289,8 +1325,9 @@ class AnimatedStickerCreatorViewModel(
         loadSessionJob?.cancel()
         audioProbeJob?.cancel()
         previewUpdateJob?.cancel()
+        cleanupJob?.cancel()
         saveJob?.cancel()
-        clearPreparedSession()
+        clearPreparedSession(immediateCleanup = true)
         releaseProbeAndTempFiles(createFreshDir = false)
     }
 

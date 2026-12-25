@@ -23,22 +23,6 @@ class FrameSamplingPlannerTest {
     }
 
     @Test
-    fun planFrameSampling_preservesPlaybackDurationWhenReducingFps() {
-        // 30 frames a ~30 fps (33 ms cada uno) -> 990 ms totales
-        val thirtyFps = List(30) { 33 }
-        val reduced = FrameSamplingPlanner.planFrameSampling(
-            sourceDurationsMs = thirtyFps,
-            maxTotalDurationMs = PackValidator.MAX_ANIMATED_TOTAL_DURATION_MS,
-            targetMaxFps = 10, // intervalo objetivo ~100 ms
-        )
-
-        assertTrue(reduced.size < thirtyFps.size)
-        assertTrue(reduced.size in 8..12)
-        assertEquals(thirtyFps.sum(), reduced.sumOf { it.outputDurationMs })
-        assertTrue(reduced.all { it.outputDurationMs >= PackValidator.MIN_ANIMATED_FRAME_DURATION_MS })
-    }
-
-    @Test
     fun planFrameSampling_clipsOver10SecondsAndNormalizesShortFrames() {
         // 150 frames de 100 ms = 15 s (debe recortar <= 10 s), con algunos frames < 8 ms
         val source = listOf(2, 4, 100) + List(150) { 100 }

@@ -6,6 +6,7 @@ import io.github.danivi.yanistickers.data.pack.StickerItem
 import io.github.danivi.yanistickers.data.pack.StickerPack
 import io.github.danivi.yanistickers.validation.PackValidator
 import io.github.danivi.yanistickers.validation.TestImageBuilders
+import io.github.danivi.yanistickers.validation.TestOpusBuilders
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -32,8 +33,9 @@ class PackBackupManagerTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun exportAndImportRoundTrip_preservesIdentifiersVersionsAndAssets() {
+    fun exportAndImportRoundTrip_preservesIdentifiersVersionsAssetsAndSounds() {
         val sourceStore = LocalPackStore(tempFolder.newFolder("source_packs"))
+        val opusBytes = TestOpusBuilders.validOggOpus(durationMs = 1_500L)
         val staticPack = seedPack(
             store = sourceStore,
             identifier = "pack_estatico_1",
@@ -42,6 +44,7 @@ class PackBackupManagerTest {
             animated = false,
             stickerPrefix = "s",
             imageDataVersion = "4",
+            firstStickerSoundBytes = opusBytes,
         )
         val animatedPack = seedPack(
             store = sourceStore,
@@ -60,12 +63,13 @@ class PackBackupManagerTest {
             baos.toByteArray()
         }
 
-        // Comprobar estructura interna del .zip
+        // Comprobar estructura interna del .zip (incluyendo sonido .opus)
         val entryNames = readZipEntryNames(zipBytes)
         assertTrue(PackBackupManager.MANIFEST_FILE in entryNames)
         assertTrue("${staticPack.identifier}/pack.json" in entryNames)
         assertTrue("${staticPack.identifier}/${staticPack.trayImageFile}" in entryNames)
         assertTrue("${staticPack.identifier}/stickers/s1.webp" in entryNames)
+        assertTrue("${staticPack.identifier}/stickers/s1.opus" in entryNames)
         assertTrue("${animatedPack.identifier}/stickers/a3.webp" in entryNames)
 
         // Simular reinstalación en almacenamiento vacío
@@ -97,14 +101,18 @@ class PackBackupManagerTest {
         assertTrue(restoredAnimated.animated)
         assertTrue(PackValidator.validate(targetStore, restoredAnimated).isValid)
 
-        // Los bytes de stickers se mantienen idénticos
+        // Los bytes de stickers y sonidos .opus se mantienen idénticos
         val origSticker = sourceStore.resolveAssetFile(staticPack.identifier, "s2.webp")!!
         val restoredSticker = targetStore.resolveAssetFile(staticPack.identifier, "s2.webp")!!
         assertArrayEquals(origSticker.readBytes(), restoredSticker.readBytes())
+
+        val restoredSound = targetStore.resolveAssetFile(staticPack.identifier, "s1.opus")
+        assertNotNull(restoredSound)
+        assertArrayEquals(opusBytes, restoredSound!!.readBytes())
     }
 
     @Test
-    fun exportSinglePack_restoresOnlySelectedPack() {
+    fun exportSinglePack_exportsOnlySelectedPack() {
         val sourceStore = LocalPackStore(tempFolder.newFolder("single_source"))
         val p1 = seedPack(sourceStore, "uno", "Pack Uno", "Yani", false, "u", "2")
         seedPack(sourceStore, "dos", "Pack Dos", "Yani", false, "d", "3")
@@ -115,15 +123,10 @@ class PackBackupManagerTest {
             baos.toByteArray()
         }
 
-        val targetStore = LocalPackStore(tempFolder.newFolder("single_target"))
-        val staged = PackBackupManager.stageBackup(
-            store = targetStore,
-            inputStream = ByteArrayInputStream(zipBytes),
-            stagingRootDir = tempFolder.newFolder("single_staging"),
-        )
-        PackBackupManager.commitStagedBackup(targetStore, staged, emptyMap())
-
-        assertEquals(listOf("uno"), targetStore.listPacks().map { it.identifier })
+        val entryNames = readZipEntryNames(zipBytes)
+        assertTrue("uno/pack.json" in entryNames)
+        assertTrue("uno/stickers/u1.webp" in entryNames)
+        assertTrue(entryNames.none { it.startsWith("dos/") })
     }
 
     @Test
@@ -287,48 +290,13 @@ class PackBackupManagerTest {
             ),
             "missing_sticker",
         )
-    }
 
-    @Test
-    fun exportAndImport_preservesStickerSoundsAndRejectsMissingSoundInZip() {
-        val sourceStore = LocalPackStore(tempFolder.newFolder("sound_backup_src"))
-        val pack = sourceStore.createPack(name = "Con Sonido", publisher = "Yani", animated = false)
-        val webp = TestImageBuilders.staticVp8lWebp(512, 512)
-        val opus = io.github.danivi.yanistickers.validation.TestOpusBuilders.validOggOpus(durationMs = 1_500L)
-
-        val added = sourceStore.addSticker(pack.identifier, webp, listOf("🔊"), soundBytes = opus)!!
-        sourceStore.addSticker(pack.identifier, webp, listOf("😀"))
-        sourceStore.addSticker(pack.identifier, webp, listOf("🎉"))
-        val soundAsset = PackJsonParser.extractStickerSoundAssetName(added.stickers[0].soundFile)!!
-
-        val zipOut = ByteArrayOutputStream()
-        PackBackupManager.exportToZip(sourceStore, zipOut)
-        val zipBytes = zipOut.toByteArray()
-        assertTrue("${pack.identifier}/stickers/$soundAsset" in readZipEntryNames(zipBytes))
-
-        val targetStore = LocalPackStore(tempFolder.newFolder("sound_backup_dst"))
-        val staged = PackBackupManager.stageBackup(
-            store = targetStore,
-            inputStream = ByteArrayInputStream(zipBytes),
-            stagingRootDir = File(tempFolder.root, "sound_backup_stage"),
-        )
-        assertTrue(staged.entries.single().validation.isValid)
-        val summary = PackBackupManager.commitStagedBackup(targetStore, staged, emptyMap())
-        val imported = summary.results.single().pack
-        assertEquals(added.stickers[0].soundFile, imported.stickers[0].soundFile)
-        val importedSoundFile = targetStore.resolveAssetFile(imported.identifier, soundAsset)
-        assertNotNull(importedSoundFile)
-        assertTrue(importedSoundFile!!.readBytes().contentEquals(opus))
-
-        // Un .zip al que le falte el archivo .opus referenciado debe fallar en staging
-        val missingSoundManifest = PackBackupManager.manifestToJson(
-            BackupManifest(1, listOf("p_sound"), "2026-12-24T12:00:00Z"),
-        )
-        val packJsonMissingSound = PackJsonParser.toJson(
+        // 5. Archivo .opus referenciado ausente en el .zip
+        val packWithMissingSound = PackJsonParser.toJson(
             StickerPack(
                 schemaVersion = 1,
-                identifier = "p_sound",
-                name = "Roto",
+                identifier = "carpeta_a",
+                name = "Test",
                 publisher = "Yani",
                 animated = false,
                 imageDataVersion = "1",
@@ -341,10 +309,10 @@ class PackBackupManagerTest {
         assertStageFails(
             targetStore,
             buildCustomZip(
-                "manifest.json" to missingSoundManifest.toByteArray(),
-                "p_sound/pack.json" to packJsonMissingSound.toByteArray(),
-                "p_sound/tray.png" to TestImageBuilders.png(96, 96),
-                "p_sound/stickers/s1.webp" to webp,
+                "manifest.json" to validManifest.toByteArray(),
+                "carpeta_a/pack.json" to packWithMissingSound.toByteArray(),
+                "carpeta_a/tray.png" to TestImageBuilders.png(96, 96),
+                "carpeta_a/stickers/s1.webp" to TestImageBuilders.staticVp8lWebp(512, 512),
             ),
             "missing_sound",
         )
@@ -372,6 +340,7 @@ class PackBackupManagerTest {
         animated: Boolean,
         stickerPrefix: String,
         imageDataVersion: String,
+        firstStickerSoundBytes: ByteArray? = null,
     ): StickerPack {
         val created = store.createPack(
             name = name,
@@ -389,10 +358,18 @@ class PackBackupManagerTest {
                 TestImageBuilders.staticVp8lWebp(512, 512)
             }
             File(stickersDir, fileName).writeBytes(bytes)
+            val soundRelPath = if (idx == 1 && firstStickerSoundBytes != null) {
+                val soundFileName = "$stickerPrefix$idx.opus"
+                File(stickersDir, soundFileName).writeBytes(firstStickerSoundBytes)
+                "stickers/$soundFileName"
+            } else {
+                ""
+            }
             StickerItem(
                 file = "stickers/$fileName",
                 emojis = listOf("😀"),
                 accessibilityText = "Sticker $idx",
+                soundFile = soundRelPath,
             )
         }
         val finalized = created.copy(

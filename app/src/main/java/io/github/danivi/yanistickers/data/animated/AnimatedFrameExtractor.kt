@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import io.github.danivi.yanistickers.data.audio.AudioTrackExtractor
@@ -49,6 +51,7 @@ data class AnimatedSourceProbe(
     val inspectedWebp: InspectedImageInfo? = null,
     val contentBounds: OpaqueContentBounds? = null,
     val hasAudioTrack: Boolean = false,
+    val sourceFps: Float? = null,
 ) {
     /**
      * Indica si la entrada ya es un WebP animado que cumple íntegramente los requisitos de WhatsApp
@@ -250,6 +253,7 @@ object AnimatedFrameExtractor {
             frameDurationsMs = info.frameDurationsMs,
             previewBitmap = preview,
             inspectedWebp = info,
+            sourceFps = computeAverageFps(info.frameDurationsMs.size, info.totalDurationMs),
         )
     }
 
@@ -280,6 +284,7 @@ object AnimatedFrameExtractor {
             totalDurationMs = meta.totalDurationMs,
             frameDurationsMs = meta.frameDurationsMs,
             previewBitmap = preview,
+            sourceFps = computeAverageFps(meta.frameDurationsMs.size, meta.totalDurationMs),
         )
     }
 
@@ -298,6 +303,7 @@ object AnimatedFrameExtractor {
             val rawPreview = extractScaledVideoFrame(retriever, 0L, MAX_PREVIEW_DIM)
                 ?: error("No se pudo extraer ningún frame del vídeo seleccionado.")
             val hasAudioTrack = AudioTrackExtractor.hasAudioTrack(file)
+            val sourceFps = detectVideoFps(file, retriever, durationMs)
 
             return AnimatedSourceProbe(
                 sourceFile = file,
@@ -308,10 +314,59 @@ object AnimatedFrameExtractor {
                 frameDurationsMs = emptyList(),
                 previewBitmap = rawPreview,
                 hasAudioTrack = hasAudioTrack,
+                sourceFps = sourceFps,
             )
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    private fun computeAverageFps(frameCount: Int, totalDurationMs: Long): Float? {
+        if (frameCount < 2 || totalDurationMs <= 0L) return null
+        val fps = (frameCount.toDouble() * 1000.0) / totalDurationMs.toDouble()
+        return if (fps.isFinite() && fps > 0.0) fps.toFloat() else null
+    }
+
+    private fun detectVideoFps(
+        file: File,
+        retriever: MediaMetadataRetriever,
+        durationMs: Long,
+    ): Float? {
+        val extractor = MediaExtractor()
+        val trackFps = try {
+            extractor.setDataSource(file.absolutePath)
+            var found: Float? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                        found = runCatching { format.getFloat(MediaFormat.KEY_FRAME_RATE) }.getOrNull()
+                            ?: runCatching { format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }.getOrNull()
+                    }
+                    break
+                }
+            }
+            found
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { extractor.release() }
+        }
+        if (trackFps != null && trackFps.isFinite() && trackFps > 0f) {
+            return trackFps
+        }
+
+        val frameCount = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+            ?.toLongOrNull()
+        if (frameCount != null && frameCount > 1L && durationMs > 0L) {
+            val computed = (frameCount.toDouble() * 1000.0 / durationMs.toDouble()).toFloat()
+            if (computed.isFinite() && computed > 0f) return computed
+        }
+
+        val captureFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+            ?.toFloatOrNull()
+        return captureFps?.takeIf { it.isFinite() && it > 0f }
     }
 
     private fun renderWebpFramesCallback(

@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.view.Surface
 import android.view.TextureView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,10 +18,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PermMedia
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -53,6 +57,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -80,13 +86,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import io.github.danivi.yanistickers.R
 import io.github.danivi.yanistickers.data.animated.AnimatedFrameExtractor
 import io.github.danivi.yanistickers.data.animated.AnimatedSourceKind
 import io.github.danivi.yanistickers.data.animated.AnimatedSourceProbe
+import io.github.danivi.yanistickers.data.animated.AnimatedStickerEncoder
 import io.github.danivi.yanistickers.data.animated.FrameSamplingPlanner
+import io.github.danivi.yanistickers.data.animated.InternalResolutionOption
 import io.github.danivi.yanistickers.data.image.FramingMode
 import io.github.danivi.yanistickers.data.image.FramingSnapGuides
 import io.github.danivi.yanistickers.data.image.StaticStickerEncoder
@@ -147,6 +158,12 @@ fun AnimatedStickerCreatorScreen(
         documentPickerLauncher.launch(arrayOf("image/webp", "image/gif", "video/*"))
     }
 
+    val isOutputAdjustmentStep = state.step == AnimatedCreatorStep.OUTPUT_ADJUSTMENT
+
+    BackHandler(enabled = isOutputAdjustmentStep && !state.isSaving) {
+        viewModel.returnToSourceStep()
+    }
+
     LaunchedEffect(state.isEditMode) {
         if (!state.isEditMode && !launchedInitialPicker && state.probe == null && !state.isProbing) {
             launchedInitialPicker = true
@@ -168,12 +185,17 @@ fun AnimatedStickerCreatorScreen(
         viewModel.consumeMessage()
     }
 
-    if (state.isSaving) {
+    if (state.isPreparingPreview || state.isSaving) {
         val percent = (state.saveProgress * 100f).roundToInt().coerceIn(0, 100)
+        val dialogTitle = when {
+            state.isPreparingPreview -> "Preparando vista previa"
+            state.isEditMode -> "Actualizando sticker animado"
+            else -> "Creando sticker animado"
+        }
         AlertDialog(
             onDismissRequest = {},
             title = {
-                Text(if (state.isEditMode) "Actualizando sticker animado" else "Creando sticker animado")
+                Text(dialogTitle)
             },
             text = {
                 Column(
@@ -210,14 +232,24 @@ fun AnimatedStickerCreatorScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        stringResource(
-                            if (state.isEditMode) R.string.creator_edit_animated_title else R.string.creator_animated_title,
-                        ),
-                    )
+                    val titleRes = when {
+                        isOutputAdjustmentStep -> R.string.creator_animated_output_title
+                        state.isEditMode -> R.string.creator_edit_animated_title
+                        else -> R.string.creator_animated_title
+                    }
+                    Text(stringResource(titleRes))
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = {
+                            if (isOutputAdjustmentStep) {
+                                viewModel.returnToSourceStep()
+                            } else {
+                                onBack()
+                            }
+                        },
+                        enabled = !state.isSaving && !state.isPreparingPreview,
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
@@ -227,150 +259,495 @@ fun AnimatedStickerCreatorScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            val probe = state.probe
-            if (probe == null) {
-                EmptyAnimatedSelectionCard(
-                    isProbing = state.isProbing,
-                    onPickVideo = ::openVideoPicker,
-                    onPickDocument = ::openDocumentPicker,
-                )
-            } else {
-                if (probe.kind == AnimatedSourceKind.VIDEO) {
-                    LiveVideoFramingPreviewBox(
-                        probe = probe,
-                        transform = state.transform,
-                        snapGuides = state.snapGuides,
-                        isGestureActive = state.isGestureActive,
-                        trimStartMs = state.trimStartMs,
-                        trimEndMs = state.effectiveTrimEndMs,
-                        speedMultiplier = state.speedMultiplier,
-                        unmuteVideoAudio = state.isVideoAudioEnabled && !state.isSaving && !isExternalAudioPreviewPlaying,
-                        onTransformGesture = viewModel::applyGesture,
-                        onTransformGestureEnd = viewModel::onTransformGestureEnd,
+        val outputAdj = state.outputAdjustment
+        if (isOutputAdjustmentStep && outputAdj != null) {
+            AnimatedOutputAdjustmentContent(
+                adjustment = outputAdj,
+                canConfirmSave = state.canConfirmOutputSave,
+                isSaving = state.isSaving,
+                onFpsCommitted = viewModel::onOutputFpsCommitted,
+                onResolutionSelected = viewModel::onOutputResolutionSelected,
+                onQualityCommitted = viewModel::onOutputQualityCommitted,
+                onResetAuto = viewModel::resetOutputToAuto,
+                onConfirmSave = viewModel::confirmSaveFromAdjustment,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                val probe = state.probe
+                if (probe == null) {
+                    EmptyAnimatedSelectionCard(
+                        isProbing = state.isProbing,
+                        onPickVideo = ::openVideoPicker,
+                        onPickDocument = ::openDocumentPicker,
                     )
                 } else {
-                    LiveAnimatedImageFramingPreviewBox(
-                        probe = probe,
-                        transform = state.transform,
-                        snapGuides = state.snapGuides,
-                        isGestureActive = state.isGestureActive,
-                        speedMultiplier = state.speedMultiplier,
-                        onTransformGesture = viewModel::applyGesture,
-                        onTransformGestureEnd = viewModel::onTransformGestureEnd,
-                    )
-                }
+                    if (probe.kind == AnimatedSourceKind.VIDEO) {
+                        LiveVideoFramingPreviewBox(
+                            probe = probe,
+                            transform = state.transform,
+                            snapGuides = state.snapGuides,
+                            isGestureActive = state.isGestureActive,
+                            trimStartMs = state.trimStartMs,
+                            trimEndMs = state.effectiveTrimEndMs,
+                            speedMultiplier = state.speedMultiplier,
+                            unmuteVideoAudio = state.isVideoAudioEnabled &&
+                                !state.isSaving &&
+                                !state.isPreparingPreview &&
+                                !isExternalAudioPreviewPlaying,
+                            onTransformGesture = viewModel::applyGesture,
+                            onTransformGestureEnd = viewModel::onTransformGestureEnd,
+                        )
+                    } else {
+                        LiveAnimatedImageFramingPreviewBox(
+                            probe = probe,
+                            transform = state.transform,
+                            snapGuides = state.snapGuides,
+                            isGestureActive = state.isGestureActive,
+                            speedMultiplier = state.speedMultiplier,
+                            onTransformGesture = viewModel::applyGesture,
+                            onTransformGestureEnd = viewModel::onTransformGestureEnd,
+                        )
+                    }
 
-                StickerFramingControlsRow(
-                    mode = state.transform.mode,
-                    onSelectMode = viewModel::setFramingMode,
-                    onRotate90 = viewModel::rotate90,
-                    onReset = viewModel::resetTransform,
-                    onChangeSource = { showChangeSourceMenu = true },
-                    changeSourceIcon = Icons.Outlined.PermMedia,
-                    changeSourceContentDescription = "Cambiar archivo",
-                    changeSourceMenu = {
-                        DropdownMenu(
-                            expanded = showChangeSourceMenu,
-                            onDismissRequest = { showChangeSourceMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.action_pick_media)) },
-                                leadingIcon = { Icon(Icons.Outlined.Movie, contentDescription = null) },
-                                onClick = {
-                                    showChangeSourceMenu = false
-                                    openVideoPicker()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.action_pick_document)) },
-                                leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
-                                onClick = {
-                                    showChangeSourceMenu = false
-                                    openDocumentPicker()
-                                },
-                            )
-                        }
-                    },
-                )
-
-                if (state.isVideoSource) {
-                    VideoTrimCard(
-                        totalDurationMs = probe.totalDurationMs,
-                        trimStartMs = state.trimStartMs,
-                        trimEndMs = state.effectiveTrimEndMs,
-                        rawTrimEndMs = state.trimEndMs,
-                        speedMultiplier = state.speedMultiplier,
-                        enabled = !state.isProbing && !state.isSaving,
-                        onRangeChanged = viewModel::onTrimRangeChanged,
-                    )
-                }
-
-                SpeedControlCard(
-                    speedMultiplier = state.speedMultiplier,
-                    rawScaledDurationMs = state.rawScaledDurationMs,
-                    autoLoopMultiplier = state.autoLoopMultiplier,
-                    estimatedOutputDurationMs = state.estimatedOutputDurationMs,
-                    enabled = !state.isProbing && !state.isSaving,
-                    onSpeedChange = viewModel::onSpeedChange,
-                )
-
-                if (!state.isEditMode) {
-                    val maxSoundDurationMs = state.estimatedOutputDurationMs
-                        .takeIf { it > 0L }
-                        ?.coerceAtMost(PackValidator.MAX_SOUND_DURATION_MS)
-                        ?: PackValidator.MAX_SOUND_DURATION_MS
-                    StickerAudioCard(
-                        expanded = showAudio,
-                        onToggleExpanded = { showAudio = !showAudio },
-                        selection = state.audioSelection,
-                        isProbingAudio = state.isProbingAudio,
-                        maxDurationMs = maxSoundDurationMs,
-                        isAnimatedSticker = true,
-                        enabled = !state.isProbing && !state.isSaving,
-                        hasVideoAudioTrack = state.hasVideoAudioTrack,
-                        onToggleVideoAudio = viewModel::setUseVideoAudio,
-                        onPickExternalAudio = {
-                            audioPickerLauncher.launch(arrayOf("audio/*"))
-                        },
-                        onClearAudio = viewModel::clearAudio,
-                        onPreviewPlayingChanged = { playing ->
-                            isExternalAudioPreviewPlaying = playing
+                    StickerFramingControlsRow(
+                        mode = state.transform.mode,
+                        onSelectMode = viewModel::setFramingMode,
+                        onRotate90 = viewModel::rotate90,
+                        onReset = viewModel::resetTransform,
+                        onChangeSource = { showChangeSourceMenu = true },
+                        changeSourceIcon = Icons.Outlined.PermMedia,
+                        changeSourceContentDescription = "Cambiar archivo",
+                        changeSourceMenu = {
+                            DropdownMenu(
+                                expanded = showChangeSourceMenu,
+                                onDismissRequest = { showChangeSourceMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_pick_media)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Movie, contentDescription = null) },
+                                    onClick = {
+                                        showChangeSourceMenu = false
+                                        openVideoPicker()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_pick_document)) },
+                                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                                    onClick = {
+                                        showChangeSourceMenu = false
+                                        openDocumentPicker()
+                                    },
+                                )
+                            }
                         },
                     )
+
+                    val controlsEnabled = !state.isProbing && !state.isPreparingPreview && !state.isSaving
+                    if (state.isVideoSource) {
+                        VideoTrimCard(
+                            totalDurationMs = probe.totalDurationMs,
+                            trimStartMs = state.trimStartMs,
+                            trimEndMs = state.effectiveTrimEndMs,
+                            rawTrimEndMs = state.trimEndMs,
+                            speedMultiplier = state.speedMultiplier,
+                            enabled = controlsEnabled,
+                            onRangeChanged = viewModel::onTrimRangeChanged,
+                        )
+                    }
+
+                    SpeedControlCard(
+                        speedMultiplier = state.speedMultiplier,
+                        rawScaledDurationMs = state.rawScaledDurationMs,
+                        autoLoopMultiplier = state.autoLoopMultiplier,
+                        estimatedOutputDurationMs = state.estimatedOutputDurationMs,
+                        enabled = controlsEnabled,
+                        onSpeedChange = viewModel::onSpeedChange,
+                    )
+
+                    if (!state.isEditMode) {
+                        val maxSoundDurationMs = state.estimatedOutputDurationMs
+                            .takeIf { it > 0L }
+                            ?.coerceAtMost(PackValidator.MAX_SOUND_DURATION_MS)
+                            ?: PackValidator.MAX_SOUND_DURATION_MS
+                        StickerAudioCard(
+                            expanded = showAudio,
+                            onToggleExpanded = { showAudio = !showAudio },
+                            selection = state.audioSelection,
+                            isProbingAudio = state.isProbingAudio,
+                            maxDurationMs = maxSoundDurationMs,
+                            isAnimatedSticker = true,
+                            enabled = controlsEnabled,
+                            hasVideoAudioTrack = state.hasVideoAudioTrack,
+                            onToggleVideoAudio = viewModel::setUseVideoAudio,
+                            onPickExternalAudio = {
+                                audioPickerLauncher.launch(arrayOf("audio/*"))
+                            },
+                            onClearAudio = viewModel::clearAudio,
+                            onPreviewPlayingChanged = { playing ->
+                                isExternalAudioPreviewPlaying = playing
+                            },
+                        )
+                    }
+
+                    AdvancedStickerMetadataCard(
+                        expanded = showAdvanced,
+                        onToggleExpanded = { showAdvanced = !showAdvanced },
+                        nameText = state.nameInput,
+                        onNameTextChange = viewModel::onNameChange,
+                        emojisText = state.emojisInput,
+                        onEmojisTextChange = viewModel::onEmojisChange,
+                        accessibilityText = state.accessibilityInput,
+                        onAccessibilityTextChange = viewModel::onAccessibilityChange,
+                        animatedPack = true,
+                    )
+
+                    val primaryActionRes = when {
+                        state.isEditMode -> R.string.action_save_changes
+                        state.isDirectPassthrough -> R.string.action_save_sticker
+                        else -> R.string.action_next
+                    }
+                    Button(
+                        onClick = viewModel::proceedFromSourceStep,
+                        enabled = state.canSave,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(primaryActionRes))
+                    }
                 }
+            }
+        }
+    }
+}
 
-                AdvancedStickerMetadataCard(
-                    expanded = showAdvanced,
-                    onToggleExpanded = { showAdvanced = !showAdvanced },
-                    nameText = state.nameInput,
-                    onNameTextChange = viewModel::onNameChange,
-                    emojisText = state.emojisInput,
-                    onEmojisTextChange = viewModel::onEmojisChange,
-                    accessibilityText = state.accessibilityInput,
-                    onAccessibilityTextChange = viewModel::onAccessibilityChange,
-                    animatedPack = true,
-                )
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AnimatedOutputAdjustmentContent(
+    adjustment: AnimatedOutputAdjustmentState,
+    canConfirmSave: Boolean,
+    isSaving: Boolean,
+    onFpsCommitted: (Int) -> Unit,
+    onResolutionSelected: (InternalResolutionOption) -> Unit,
+    onQualityCommitted: (Float) -> Unit,
+    onResetAuto: () -> Unit,
+    onConfirmSave: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var sliderFps by remember(adjustment.minFps, adjustment.maxFps) {
+        mutableFloatStateOf(adjustment.selectedFps.toFloat())
+    }
+    var sliderQuality by remember {
+        mutableFloatStateOf(adjustment.selectedQuality)
+    }
 
-                Button(
-                    onClick = viewModel::save,
-                    enabled = state.canSave,
+    LaunchedEffect(adjustment.selectedFps) {
+        sliderFps = adjustment.selectedFps.toFloat()
+    }
+    LaunchedEffect(adjustment.selectedQuality) {
+        sliderQuality = adjustment.selectedQuality
+    }
+
+    val controlsEnabled = !isSaving
+    val fpsPresets = remember(adjustment.minFps, adjustment.maxFps) {
+        listOf(10, 12, 15, 18, adjustment.maxFps)
+            .filter { it in adjustment.minFps..adjustment.maxFps }
+            .distinct()
+    }
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        EncodedWebpPreviewBox(
+            previewFile = adjustment.previewFile,
+            previewGeneration = adjustment.previewGeneration,
+            isUpdating = adjustment.isUpdatingPreview,
+        )
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        stringResource(
-                            if (state.isEditMode) R.string.action_save_changes else R.string.action_save_sticker,
-                        ),
+                        text = "Tamaño: ${PackValidator.formatKb(adjustment.sizeBytes)} / ${PackValidator.MAX_ANIMATED_STICKER_KB} KB",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (adjustment.exceedsSizeLimit) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                    if (adjustment.isUpdatingPreview) {
+                        Text(
+                            text = adjustment.updateStatus.ifBlank { "Recalculando..." },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Text(
+                    text = "${adjustment.selectedFps} fps • Calidad ${adjustment.selectedQuality.roundToInt()} • " +
+                        "${adjustment.resolvedResolutionPx} px • ${PackValidator.formatSeconds(adjustment.totalDurationMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (adjustment.exceedsSizeLimit) {
+                    Text(
+                        text = "Supera el límite de 500 KB de WhatsApp. Baja los FPS, la calidad o la resolución, o vuelve atrás para acortar el clip.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (adjustment.durationTrimmed) {
+                    Text(
+                        text = "En modo automático se recortó la duración para no superar los 500 KB de WhatsApp.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Control de FPS de salida
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "FPS de salida: ${sliderFps.roundToInt()} fps",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Máx. ${adjustment.maxFps} fps",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (adjustment.minFps < adjustment.maxFps) {
+                        Slider(
+                            value = sliderFps.coerceIn(adjustment.minFps.toFloat(), adjustment.maxFps.toFloat()),
+                            onValueChange = { value ->
+                                sliderFps = value.roundToInt().toFloat()
+                            },
+                            onValueChangeFinished = {
+                                onFpsCommitted(sliderFps.roundToInt())
+                            },
+                            valueRange = adjustment.minFps.toFloat()..adjustment.maxFps.toFloat(),
+                            steps = (adjustment.maxFps - adjustment.minFps - 1).coerceAtLeast(0),
+                            enabled = controlsEnabled,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            fpsPresets.forEach { preset ->
+                                val isMax = preset == adjustment.maxFps
+                                FilterChip(
+                                    selected = adjustment.selectedFps == preset,
+                                    onClick = {
+                                        sliderFps = preset.toFloat()
+                                        onFpsCommitted(preset)
+                                    },
+                                    enabled = controlsEnabled,
+                                    label = {
+                                        Text(if (isMax) "Original ($preset fps)" else "$preset fps")
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Cadencia original fija (${adjustment.maxFps} fps).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                // Selector de resolución interna
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Resolución interna",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        InternalResolutionOption.entries.forEach { option ->
+                            val selected = adjustment.resolutionOption == option
+                            val label = when (option) {
+                                InternalResolutionOption.AUTO -> {
+                                    if (selected) "Auto (${adjustment.resolvedResolutionPx} px)" else "Auto"
+                                }
+                                InternalResolutionOption.FULL_512 -> "512 px"
+                                InternalResolutionOption.MEDIUM_384 -> "384 px"
+                                InternalResolutionOption.COMPACT_320 -> "320 px"
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onResolutionSelected(option) },
+                                enabled = controlsEnabled,
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+
+                // Control de calidad
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Calidad: ${sliderQuality.roundToInt()}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = if (adjustment.isQualityManual) "Manual" else "Automática",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Slider(
+                        value = sliderQuality.coerceIn(
+                            AnimatedStickerEncoder.MIN_MANUAL_QUALITY,
+                            AnimatedStickerEncoder.MAX_MANUAL_QUALITY,
+                        ),
+                        onValueChange = { value ->
+                            sliderQuality = value.roundToInt().toFloat()
+                        },
+                        onValueChangeFinished = {
+                            onQualityCommitted(sliderQuality.roundToInt().toFloat())
+                        },
+                        valueRange = AnimatedStickerEncoder.MIN_MANUAL_QUALITY..AnimatedStickerEncoder.MAX_MANUAL_QUALITY,
+                        enabled = controlsEnabled,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onResetAuto,
+                    enabled = !adjustment.isAutoDefaults && !adjustment.isUpdatingPreview && controlsEnabled,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.RestartAlt,
+                        contentDescription = null,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_reset_auto))
+                }
+            }
+        }
+
+        Button(
+            onClick = onConfirmSave,
+            enabled = canConfirmSave,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.action_save_sticker))
+        }
+    }
+}
+
+/**
+ * Vista previa cuadrada `1:1` del archivo WebP animado codificado, manteniendo el último fotograma
+ * renderizado durante las actualizaciones para evitar parpadeos.
+ */
+@Composable
+private fun EncodedWebpPreviewBox(
+    previewFile: java.io.File?,
+    previewGeneration: Int,
+    isUpdating: Boolean,
+) {
+    val context = LocalContext.current
+    val imageLoader = remember(context) { StickerImageLoaderProvider.get(context) }
+    var lastSuccessPainter by remember { mutableStateOf<Painter?>(null) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(16.dp)),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawTransparencyCheckerboard(cellSizePx = 16.dp.toPx())
+        }
+
+        if (previewFile != null && previewFile.isFile) {
+            val requestKey = "${previewFile.absolutePath}#$previewGeneration"
+            val request = remember(requestKey) {
+                ImageRequest.Builder(context)
+                    .data(previewFile)
+                    .memoryCacheKey(requestKey)
+                    .diskCacheKey(requestKey)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .diskCachePolicy(CachePolicy.DISABLED)
+                    .crossfade(false)
+                    .build()
+            }
+            val painter = rememberAsyncImagePainter(
+                model = request,
+                imageLoader = imageLoader,
+            )
+            val painterState by painter.state.collectAsState()
+            if (painterState is AsyncImagePainter.State.Success) {
+                lastSuccessPainter = (painterState as AsyncImagePainter.State.Success).painter
+            }
+            val fallbackPainter = lastSuccessPainter
+            if (painterState !is AsyncImagePainter.State.Success && fallbackPainter != null) {
+                Image(
+                    painter = fallbackPainter,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Image(
+                painter = painter,
+                contentDescription = "Vista previa del sticker animado",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (isUpdating) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter),
+            )
         }
     }
 }

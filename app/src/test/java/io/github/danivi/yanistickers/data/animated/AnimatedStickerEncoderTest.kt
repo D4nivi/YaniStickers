@@ -298,4 +298,132 @@ class AnimatedStickerEncoderTest {
         assertTrue(stepped.first.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
         assertTrue("No debe caer al resultado rápido si el ajuste fino cabe", stepped.first !== selection.bytes)
     }
+
+    @Test
+    fun resolveMaxOutputFps_capsAt24AndRespectsOriginalLowerFpsAndSpeed() {
+        assertEquals(24, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.VIDEO, 60f, 1.0f))
+        assertEquals(24, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.VIDEO, 30f, 1.0f))
+        assertEquals(24, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.VIDEO, 23.976f, 1.0f))
+        assertEquals(15, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.VIDEO, 15f, 1.0f))
+        assertEquals(24, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.VIDEO, 15f, 2.0f))
+        assertEquals(8, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.VIDEO, 15f, 0.5f))
+        assertEquals(24, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.VIDEO, null, 1.0f))
+        assertEquals(24, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.GIF, 50f, 1.0f))
+        assertEquals(5, AnimatedStickerEncoder.resolveMaxOutputFps(AnimatedSourceKind.GIF, 5f, 1.0f))
+    }
+
+    @Test
+    fun searchQualityForFixedSchedule_autoKeeps512WhenViableAndPreservesExactFrames() = runBlocking {
+        // 72 frames fijos (3 s a 24 fps): a 512 px cabe perfectamente con buena calidad
+        val schedule = List(72) { SampledSourceFrame(sourceIndex = it, outputDurationMs = 42) }
+
+        val result = AnimatedStickerEncoder.searchQualityForFixedSchedule(
+            schedule = schedule,
+            resolutionOption = InternalResolutionOption.AUTO,
+            loopMultiplier = 1,
+        ) { fixed, quality, internalResPx ->
+            assertEquals(72, fixed.size)
+            val resFactor = (internalResPx.toFloat() / 512f).pow(1.4f)
+            val bytesPerFrame = (2_200f + quality * 95f) * resFactor
+            ByteArray((fixed.size * bytesPerFrame).roundToInt().coerceAtLeast(1024))
+        }
+
+        assertFalse(result.exceedsSizeLimit)
+        assertEquals(AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX, result.internalResolutionPx)
+        assertEquals(72, result.schedule.size)
+        assertTrue(result.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+        assertTrue("Se esperaba calidad óptima en 512 px (>= 40), fue ${result.quality}", result.quality >= 40f)
+    }
+
+    @Test
+    fun searchQualityForFixedSchedule_autoDropsResolutionToKeep24FpsWithinLimit() = runBlocking {
+        // 96 frames fijos (4 s a 24 fps): a 512 px no cabe sobre calidad 22, pero a 384 px sí cabe con margen
+        val schedule = List(96) { SampledSourceFrame(sourceIndex = it, outputDurationMs = 42) }
+
+        val result = AnimatedStickerEncoder.searchQualityForFixedSchedule(
+            schedule = schedule,
+            resolutionOption = InternalResolutionOption.AUTO,
+            loopMultiplier = 1,
+        ) { fixed, quality, internalResPx ->
+            assertEquals(96, fixed.size)
+            val resFactor = (internalResPx.toFloat() / 512f).pow(1.4f)
+            val bytesPerFrame = (4_600f + quality * 85f) * resFactor
+            ByteArray((fixed.size * bytesPerFrame).roundToInt().coerceAtLeast(1024))
+        }
+
+        assertFalse(result.exceedsSizeLimit)
+        assertEquals(AnimatedStickerEncoder.MEDIUM_INTERNAL_RESOLUTION_PX, result.internalResolutionPx)
+        assertEquals(96, result.schedule.size)
+        assertTrue(result.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+        assertTrue("A 384 px debería hallar calidad razonable (>= 24), fue ${result.quality}", result.quality >= 24f)
+    }
+
+    @Test
+    fun searchQualityForFixedSchedule_fixedResolutionNeverChangesResolutionAndFlagsOversize() = runBlocking {
+        // 120 frames fijos a 512 px forzados que superan 500 KB incluso a calidad mínima
+        val schedule = List(120) { SampledSourceFrame(sourceIndex = it, outputDurationMs = 42) }
+        val testedResolutions = mutableSetOf<Int>()
+
+        val result = AnimatedStickerEncoder.searchQualityForFixedSchedule(
+            schedule = schedule,
+            resolutionOption = InternalResolutionOption.FULL_512,
+            loopMultiplier = 1,
+        ) { fixed, quality, internalResPx ->
+            testedResolutions += internalResPx
+            val bytesPerFrame = 5_000f + quality * 90f
+            ByteArray((fixed.size * bytesPerFrame).roundToInt())
+        }
+
+        assertEquals(setOf(AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX), testedResolutions)
+        assertTrue("Debe marcar exceedsSizeLimit cuando ni a calidad mínima cabe", result.exceedsSizeLimit)
+        assertEquals(AnimatedStickerEncoder.FULL_INTERNAL_RESOLUTION_PX, result.internalResolutionPx)
+        assertEquals(AnimatedStickerEncoder.MIN_MANUAL_QUALITY, result.quality)
+        assertTrue(result.bytes.size.toLong() > PackValidator.MAX_ANIMATED_STICKER_BYTES)
+    }
+
+    @Test
+    fun searchQualityForFixedSchedule_fixedCompact320OnlyProbes320AndUpgradesQuality() = runBlocking {
+        val schedule = List(72) { SampledSourceFrame(sourceIndex = it, outputDurationMs = 42) }
+        val testedResolutions = mutableSetOf<Int>()
+
+        val result = AnimatedStickerEncoder.searchQualityForFixedSchedule(
+            schedule = schedule,
+            resolutionOption = InternalResolutionOption.COMPACT_320,
+            loopMultiplier = 1,
+        ) { fixed, quality, internalResPx ->
+            testedResolutions += internalResPx
+            val bytesPerFrame = 1_500f + quality * 55f
+            ByteArray((fixed.size * bytesPerFrame).roundToInt().coerceAtLeast(1024))
+        }
+
+        assertEquals(setOf(AnimatedStickerEncoder.COMPACT_INTERNAL_RESOLUTION_PX), testedResolutions)
+        assertFalse(result.exceedsSizeLimit)
+        assertEquals(AnimatedStickerEncoder.COMPACT_INTERNAL_RESOLUTION_PX, result.internalResolutionPx)
+        assertTrue(result.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+        assertTrue("Con margen libre a 320 px debe subir calidad (>= 80), fue ${result.quality}", result.quality >= 80f)
+    }
+
+    @Test
+    fun searchBestScheduleAndQuality_respectsInitialTargetFpsWhenSessionExtractedAtHigherFps() = runBlocking {
+        // Sesión extraída a 24 fps (120 frames, ~5 s), pero el arranque automático empieza en 12 fps
+        val durations24Fps = List(120) { 42 }
+        val initialBytes = ByteArray(260 * 1024)
+
+        val selection = AnimatedStickerEncoder.searchBestScheduleAndQuality(
+            baseDurations = durations24Fps,
+            initialQuality = 64f,
+            initialBytes = initialBytes,
+            startFps = 12,
+            loopMultiplier = 1,
+            initialTargetFps = 12,
+        ) { schedule, quality, _ ->
+            val simulatedBytes = (schedule.size * quality * 95f).roundToInt().coerceAtLeast(1024)
+            ByteArray(simulatedBytes)
+        }
+
+        assertEquals(12, selection.targetFps)
+        assertTrue("El horario de 12 fps debe tener ~60 frames, no 120 (tuvo ${selection.schedule.size})", selection.schedule.size in 55..65)
+        assertTrue(selection.quality > 64f)
+        assertTrue(selection.bytes.size.toLong() <= PackValidator.MAX_ANIMATED_STICKER_BYTES)
+    }
 }
